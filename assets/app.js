@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.10.0';
+  const APP_VERSION = '0.11.0';
   const LS = {
     banks: 'mtq.banks.v1',
     progress: 'mtq.progress.v1',
@@ -1117,6 +1117,7 @@
       + '<div class="fx-toggles">'
       + '<button class="btn sm ghost-btn" data-act="toggle-fx">' + (S.settings.fx !== false ? '动效：开' : '动效：关') + '</button>'
       + '<button class="btn sm ghost-btn" data-act="toggle-sound">' + (S.settings.sound !== false ? '音效：开' : '音效：关') + '</button>'
+      + '<button class="btn sm ghost-btn" data-act="toggle-bgm" title="背景音乐">' + (S.settings.bgm ? 'BGM：开' : 'BGM：关') + '</button>'
       + '</div>'
       + '<button class="btn sm ghost-btn" data-act="toggle-theme">' + (S.settings.theme === 'dark' ? '切换为浅色模式' : '切换为深色模式') + '</button>'
       + '<div class="ver">v' + APP_VERSION + ' · 本地离线</div>'
@@ -1969,6 +1970,10 @@
       S.settings.sound = S.settings.sound === false;
       saveLS(LS.settings, S.settings); render(); sfx('right');
     },
+    'toggle-bgm': function () {
+      S.settings.bgm = !S.settings.bgm;
+      saveLS(LS.settings, S.settings); applyBgm(); render();
+    },
     'act': function (el) { runAction(el.dataset.action, el.dataset.arg || ''); },
     'open-random': function () { openRandomModal(); },
     'random-go': function () { startRandomFromModal(); },
@@ -2162,6 +2167,34 @@
     document.documentElement.setAttribute('data-fx', S.settings.fx === false ? 'off' : 'on');
   }
 
+  // 背景音乐：assets/bgm.mp3 循环播放，音量 45%，受侧边栏「BGM」开关控制。
+  // 浏览器有自动播放限制：刷新后若无法自动播放，等用户第一次点击/按键再尝试。
+  let bgmGestureArmed = false;
+  function armBgmGesture() {
+    if (bgmGestureArmed) return;
+    bgmGestureArmed = true;
+    const retry = function () {
+      bgmGestureArmed = false;
+      document.removeEventListener('pointerdown', retry, true);
+      document.removeEventListener('keydown', retry, true);
+      if (S.settings && S.settings.bgm) applyBgm();
+    };
+    document.addEventListener('pointerdown', retry, true);
+    document.addEventListener('keydown', retry, true);
+  }
+  function applyBgm() {
+    const a = document.getElementById('bgm-audio'); if (!a) return;
+    a.volume = 0.45;
+    if (S.settings.bgm) {
+      try {
+        const p = a.play();
+        if (p && typeof p.catch === 'function') p.catch(armBgmGesture);
+      } catch (e) { armBgmGesture(); }
+    } else {
+      try { a.pause(); } catch (e) { /* 忽略 */ }
+    }
+  }
+
   // v0.2.0：把旧版 {skip, mastered} 合并迁移为单个 done 标记
   function migrateMarks() {
     let changed = false;
@@ -2178,7 +2211,7 @@
 
   function boot() {
     const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    S.settings = Object.assign({ theme: 'light', currentBank: null, fx: !reduceMotion, sound: true }, loadLS(LS.settings, {}));
+    S.settings = Object.assign({ theme: 'light', currentBank: null, fx: !reduceMotion, sound: true, bgm: false }, loadLS(LS.settings, {}));
     S.progress = loadLS(LS.progress, {});
     S.marks = loadLS(LS.marks, {});
     S.localNotes = loadLS(LS.notes, {});
@@ -2202,6 +2235,7 @@
     applyTheme();
     applyFx();
     render();
+    applyBgm();
     // 计时器
     setInterval(function () {
       if (S.view === 'quiz' && S.quiz && !S.quiz.finishedAt) {

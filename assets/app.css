@@ -534,5 +534,5 @@ html[data-fx="off"] *::after { animation: none !important; transition: none !imp
 }
 html[data-fx="off"] .confetti { display: none; }
 
-.fx-toggles { display: flex; gap: 6px; }
-.fx-toggles .btn { flex: 1; padding-left: 4px; padding-right: 4px; }
+.fx-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+.fx-toggles .btn { flex: 1 1 30%; padding-left: 4px; padding-right: 4px; }

@@ -2,6 +2,17 @@
 
 本项目遵循语义化版本号（SemVer）：`MAJOR.MINOR.PATCH`。
 
+## [0.11.0] - 2026-12-21
+
+### Added
+- 背景音乐开关：侧边栏新增「BGM：开/关」（默认关闭），循环播放 `assets/bgm.mp3`（2 分 38 秒，256 kb/s，音量 45%），状态与其它设置一起存 `localStorage`；刷新后若浏览器拦截自动播放，首次点击/按键时自动恢复播放。
+- 项目目录迁至 `D:\Agent\MyProjects\yanti`（旧会话工作区里的副本已清空），`README.md` 中的命令路径同步更新。
+- `scripts/sync_publish.py` 同步清单新增 `assets/bgm.mp3`。
+
+### Changed
+- 侧边栏三个效果开关（动效 / 音效 / BGM）支持自动换行，窄屏下不挤压。
+- GitHub Pages 仓库 `Ryan-alpaca/yanti` 同步更新线上版本。
+
 ## [0.10.0] - 2026-12-19
 
 ### Added
