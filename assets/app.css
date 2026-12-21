@@ -631,3 +631,44 @@ html[data-sidebar="hidden"] #sidebar-fab { display: flex; }
 .paused-ico svg { width: 28px; height: 28px; fill: currentColor; }
 .paused-box h3 { margin: 0 0 8px; font-size: 19px; }
 .paused-box p { margin: 0 0 18px; color: var(--muted); font-size: 13.5px; }
+
+/* ---------- 开始练习页：模式选择 ---------- */
+.start-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 20px; }
+.mode-tile {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  text-align: left; padding: 26px 24px; border-radius: 18px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  box-shadow: var(--shadow); cursor: pointer; font-family: inherit;
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+  position: relative; overflow: hidden;
+}
+.mode-tile:hover {
+  transform: translateY(-4px);
+  border-color: var(--accent);
+  box-shadow: 0 14px 30px color-mix(in srgb, var(--accent) 16%, rgba(0, 0, 0, .15));
+}
+.mode-tile:active { transform: translateY(-1px) scale(.995); }
+.mode-tile .mode-ico { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; }
+.mode-tile .mode-ico svg { width: 25px; height: 25px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mode-tile.practice .mode-ico { background: var(--accent-soft); color: var(--accent); }
+.mode-tile.exam .mode-ico { background: var(--amber-soft); color: var(--amber); }
+.mode-tile h2 { margin: 0; font-size: 20px; }
+.mode-tile p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.75; flex: 1; }
+.mode-tile .mode-cta { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; color: var(--accent); }
+.mode-tile.exam .mode-cta { color: var(--amber); }
+.mode-tile .mode-cta svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s ease; }
+.mode-tile:hover .mode-cta svg { transform: translateX(4px); }
+.start-settings-list { max-width: 360px; display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 720px) { .start-modes { grid-template-columns: 1fr; } }
+
+/* ---------- 深色模式三态 ---------- */
+.set-theme { display: flex; flex-direction: column; gap: 6px; }
+.theme-seg { display: flex; gap: 4px; }
+.theme-seg-btn {
+  flex: 1; padding: 5px 4px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink-2); font-size: 12px;
+  white-space: nowrap; cursor: pointer; font-family: inherit;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.theme-seg-btn:hover { border-color: var(--accent); color: var(--accent); }
+.theme-seg-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }

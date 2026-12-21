@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.12.0';
+  const APP_VERSION = '0.13.0';
   const LS = {
     banks: 'mtq.banks.v1',
     progress: 'mtq.progress.v1',
@@ -1247,7 +1247,9 @@
     wrongbook: '<path d="M6 3h12v18l-6-4-6 4z"/>',
     bank: '<path d="M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5M3 17l9 5 9-5"/>',
     analysis: '<path d="M4 20v-7M10 20V6M16 20v-10M2 20h20"/>',
-    data: '<path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>'
+    data: '<path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>',
+    start: '<circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5z"/>',
+    about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.6"/>'
   };
 
   const SETTING_ICONS = {
@@ -1270,6 +1272,16 @@
       + '<input type="range" class="vol-slider" id="vol-' + key + '" min="0" max="100" value="' + val + '" style="--pct:' + val + '%" aria-label="' + label + '"></div>';
   }
 
+  function themeRow() {
+    const cur = S.settings.theme === 'system' ? 'system' : (S.settings.theme === 'dark' ? 'dark' : 'light');
+    const btn = function (v, label) {
+      return '<button class="theme-seg-btn' + (cur === v ? ' on' : '') + '" data-act="set-theme" data-theme="' + v + '" aria-pressed="' + (cur === v ? 'true' : 'false') + '">' + label + '</button>';
+    };
+    return '<div class="set-theme"><div class="set-row"><svg class="set-ico" viewBox="0 0 24 24">' + SETTING_ICONS.dark + '</svg>'
+      + '<span class="set-label">深色模式</span></div>'
+      + '<div class="theme-seg" role="group" aria-label="深色模式">' + btn('light', '关闭') + btn('dark', '开启') + btn('system', '跟随系统') + '</div></div>';
+  }
+
   function renderSidebar() {
     const sb = $('#sidebar'); if (!sb) return;
     const bank = currentBank();
@@ -1277,11 +1289,14 @@
     if (bank) pending = wrongList(bank, false).length;
     const navDefs = [
       ['home', '总览'],
-      ['quiz', S.quiz ? '继续答题' : '开始练习', S.quiz ? '<span class="nav-count" style="background:var(--accent-soft);color:var(--accent)">' + answeredCount() + '/' + S.quiz.items.length + '</span>' : ''],
+      S.quiz
+        ? ['quiz', '继续答题', '<span class="nav-count" style="background:var(--accent-soft);color:var(--accent)">' + answeredCount() + '/' + S.quiz.items.length + '</span>']
+        : ['start', '开始练习', ''],
       ['wrongbook', '错题本', pending ? '<span class="nav-count">' + pending + '</span>' : ''],
       ['bank', '题库与标注', ''],
       ['analysis', '学习分析', ''],
-      ['data', '记录与导出', '']
+      ['data', '记录与导出', ''],
+      ['about', '关于', '']
     ];
     let html = '<div class="brand"><div class="brand-mark">研</div><div class="brand-info"><div class="brand-name">研题</div><div class="brand-sub">学习通题库 · 刷题与复习</div></div>'
       + '<button class="side-hide-btn" data-act="toggle-sidebar" title="隐藏侧边栏" aria-label="隐藏侧边栏"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></div>';
@@ -1302,9 +1317,7 @@
       + setRow('fx', '动效', S.settings.fx !== false, 'toggle-fx')
       + setRow('sound', '音效', S.settings.sound !== false, 'toggle-sound')
       + setRow('bgm', 'BGM', !!S.settings.bgm, 'toggle-bgm')
-      + setRow('shuffle', '选项乱序', !!S.settings.shuffleOptions, 'toggle-shuffle')
-      + setRow('skip', '跳过已做题', !!S.settings.skipDone, 'toggle-skipdone')
-      + setRow('dark', '深色模式', resolveDark(), 'toggle-theme')
+      + themeRow()
       + volRow('sfx', '音效音量', Math.round((S.settings.sfxVol === undefined ? 1 : S.settings.sfxVol) * 100))
       + volRow('bgm', 'BGM 音量', Math.round((S.settings.bgmVol === undefined ? 0.6 : S.settings.bgmVol) * 100))
       + '<div class="ver">v' + APP_VERSION + ' · 本地离线</div>'
@@ -1327,6 +1340,40 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 视图：开始练习（模式选择 + 相关设置）
+  // ---------------------------------------------------------------------------
+  function viewStart() {
+    const bank = currentBank();
+    if (!bank) return viewEmpty();
+    const st = bankStats(bank);
+    let html = '<div class="main-inner">';
+    html += '<div class="page-head"><div><h1>开始练习</h1><p class="sub">' + esc(bank.name) + ' · 可用 ' + st.eligible + ' 题' + (st.attempted ? ' · 已做 ' + st.attempted + ' 题' : '') + '</p></div></div>';
+    html += '<div class="start-modes">'
+      + '<button class="mode-tile practice" data-act="start-mode" data-mode="practice">'
+      + '<span class="mode-ico"><svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/><path d="M9.5 8.5l4.5 2.5-4.5 2.5z"/></svg></span>'
+      + '<h2>练习模式</h2>'
+      + '<p>边做边学：每题提交后立刻判分并显示答案与解析。可选择随机抽题或顺序练习，也可以使用「考试题型」（100 题：单选 60 / 多选 20 / 判断 20）。</p>'
+      + '<span class="mode-cta">进入练习 <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>'
+      + '</button>'
+      + '<button class="mode-tile exam" data-act="start-mode" data-mode="exam">'
+      + '<span class="mode-ico"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2.8h6V4M9 10h6M9 14h6M9 18h4"/></svg></span>'
+      + '<h2>模拟模式</h2>'
+      + '<p>按考试节奏：交卷后统一判分并显示得分，未作答按错误计入。默认 100 题，并默认勾选「考试题型」（单选 60 / 多选 20 / 判断 20），也可自行调整。</p>'
+      + '<span class="mode-cta">进入模拟 <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span>'
+      + '</button>'
+      + '</div>';
+    html += '<div class="card start-settings"><h3 class="card-title">练习设置 <span class="hint">对之后新开始的练习生效</span></h3>'
+      + '<div class="start-settings-list">'
+      + setRow('shuffle', '选项乱序', !!S.settings.shuffleOptions, 'toggle-shuffle')
+      + setRow('skip', '跳过已做题', !!S.settings.skipDone, 'toggle-skipdone')
+      + '</div>'
+      + '<p class="hint-text" style="margin:10px 0 0">「选项乱序」开启后，新开始的单选 / 多选题选项随机打乱显示（判分与结果仍按原始选项记录）。「跳过已做题」只影响顺序练习 / 章节练习：自动跳过做过至少一次的题。</p>'
+      + '</div>';
+    html += '</div>';
+    return html;
+  }
+
+  // ---------------------------------------------------------------------------
   // 视图：总览
   // ---------------------------------------------------------------------------
   function viewHome() {
@@ -1343,7 +1390,7 @@
     let html = '<div class="main-inner">' + resume;
     html += '<div class="page-head"><div><h1>' + esc(bank.name) + '</h1>'
       + '<p class="sub">共 ' + st.totalAll + ' 题' + (st.doneCount ? ' · 已掌握/不用写 ' + st.doneCount + ' 题' : '') + (bank.source ? ' · ' + esc(bank.source) : '') + '</p></div>'
-      + '<div class="head-actions"><button class="btn" data-act="open-random">随机测验</button><button class="btn primary" data-act="act" data-action="seq">顺序练习</button></div></div>';
+      + '<div class="head-actions"><button class="btn" data-act="nav" data-view="start">随机测验</button><button class="btn primary" data-act="nav" data-view="start">顺序练习</button></div></div>';
 
     html += '<div class="stat-row">'
       + '<div class="stat"><div class="k">已做 / 可用</div><div class="v">' + st.attempted + '<small>/ ' + st.eligible + '</small></div><div class="d">覆盖 ' + pct(st.eligible ? Math.min(1, st.attempted / st.eligible) : 0) + '</div></div>'
@@ -1578,7 +1625,8 @@
     let html = '<div class="main-inner">';
     html += '<div class="page-head"><div><h1>错题本</h1><p class="sub">' + esc(bank.name) + ' · 待订正 ' + pending.length + ' 题，已订正待巩固 ' + fixed.length + ' 题（已掌握 / 不用写的不再显示）</p></div>'
       + '<div class="head-actions"><button class="btn primary" data-act="act" data-action="wrong" ' + (pending.length ? '' : 'disabled') + '>重做待订正（' + pending.length + '）</button>'
-      + '<button class="btn" data-act="redo-all-wrong" ' + (totalWrong ? '' : 'disabled') + '>重做全部错题（' + totalWrong + '）</button></div></div>';
+      + '<button class="btn" data-act="redo-all-wrong" ' + (totalWrong ? '' : 'disabled') + '>重做全部错题（' + totalWrong + '）</button>'
+      + '<button class="btn" data-act="ai-wrong" ' + (totalWrong ? '' : 'disabled') + '>AI 生成解析（' + totalWrong + '）</button></div></div>';
     if (!totalWrong) {
       html += '<div class="empty"><h2>错题本是空的</h2><p>做错的题会自动进入这里。如果之前做错过并已订正、又连续答对 2 次，也会自动移出。</p></div>';
     } else {
@@ -1831,7 +1879,7 @@
     html += '</div>';
 
     html += '<div class="data-block"><h4>备份与导出</h4><p>导出全部数据（做题记录 + 标注笔记 + 标记 + 导入的题库），或单独导出做题记录 CSV / 标注 JSON。</p>'
-      + '<div class="row"><button class="btn" data-act="export-backup">导出全部备份 JSON</button><button class="btn" data-act="export-csv-all">导出做题记录 CSV</button><button class="btn" data-act="export-notes">导出标注与补充 JSON</button><button class="btn" data-act="trigger-import">导入备份 / 标注 / 题库</button><button class="btn" data-act="ai-batch">AI 生成解析</button></div></div>';
+      + '<div class="row"><button class="btn" data-act="export-backup">导出全部备份 JSON</button><button class="btn" data-act="export-csv-all">导出做题记录 CSV</button><button class="btn" data-act="export-notes">导出标注与补充 JSON</button><button class="btn" data-act="trigger-import">导入备份 / 标注 / 题库</button></div></div>';
 
     html += '<div class="data-block"><h4>重置</h4><p>清空做题记录不会删除标注笔记和题库；操作不可撤销，建议先导出备份。</p>'
       + '<div class="row"><button class="btn danger" data-act="clear-progress">清空做题记录</button><button class="btn danger" data-act="clear-notes">清空我的标注与补充</button></div></div></div>';
@@ -1856,10 +1904,24 @@
     }
     html += '</div>';
 
-    html += '<div class="section card"><h3 class="card-title">关于</h3><p class="hint-text" style="margin:0 0 6px">研题 v' + APP_VERSION + ' —— 学习通自测题库本地刷题与复习工具。纯前端，无网络请求，无第三方依赖，双击 index.html 即可使用。</p>'
-      + '<p class="hint-text" style="margin:0">题目数据来自你通过 <code>xxt</code> 导出的学习通自测题库，仅限个人学习使用。</p></div>';
+    html += '<div class="section card"><h3 class="card-title">关于</h3><p style="margin:0 0 6px;font-size:14px">题目来自于湖北工业大学马克思主义学院 2026 年秋季学生自测题库。</p>'
+      + '<p class="hint-text" style="margin:0">研题 v' + APP_VERSION + ' —— 纯前端、无网络请求、无第三方依赖，双击 index.html 即可使用；仅供个人学习使用。</p></div>';
     html += '</div>';
     return html;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 视图：关于
+  // ---------------------------------------------------------------------------
+  function viewAbout() {
+    return '<div class="main-inner">'
+      + '<div class="page-head"><div><h1>关于</h1><p class="sub">研题 · 学习通题库刷题与复习</p></div></div>'
+      + '<div class="card"><h3 class="card-title">题目来源</h3>'
+      + '<p style="margin:0;font-size:15px;line-height:1.85">题目来自于湖北工业大学马克思主义学院 2026 年秋季学生自测题库。</p></div>'
+      + '<div class="card" style="margin-top:14px"><h3 class="card-title">说明</h3>'
+      + '<p class="hint-text" style="margin:0 0 6px">研题 v' + APP_VERSION + ' · 纯前端本地运行，无网络请求、无第三方依赖，双击 index.html 即可使用。</p>'
+      + '<p class="hint-text" style="margin:0">做题记录、错题本、标注与笔记只保存在当前浏览器的 localStorage 中，不会上传到服务器；换设备或清缓存前请先到「记录与导出」导出备份。</p></div>'
+      + '</div>';
   }
 
   // ---------------------------------------------------------------------------
@@ -1924,6 +1986,8 @@
     const bank = currentBank(); if (!bank) return [];
     if (mode === 'single') { const e = S.qmap.get(qid); return e ? [e.q] : []; }
     if (mode === 'all') return eligibleQuestions(bank);
+    if (mode === 'wrong') return wrongList(bank, true);
+    if (mode === 'wrongPending') return wrongList(bank, false);
     return filteredBankQuestions(bank);
   }
 
@@ -1938,6 +2002,8 @@
     const list = aiQuestionsByMode(aiModalMode, aiModalQid);
     const filtered = bank ? filteredBankQuestions(bank) : [];
     const all = bank ? eligibleQuestions(bank) : [];
+    const wrongAll = bank ? wrongList(bank, true) : [];
+    const wrongPending = bank ? wrongList(bank, false) : [];
     const promptPreview = list.length && list.length <= 30 ? buildAiPrompt(list, bank) : '';
     let html = '<div class="modal-mask" data-act="modal-mask"><div class="modal ai-modal" role="dialog" aria-modal="true">'
       + '<h3>AI 生成解析与口诀</h3>'
@@ -1945,10 +2011,13 @@
     if (single) {
       html += '<div class="ai-target">当前题目：<b>' + esc(single.q.qid) + '</b> · ' + esc(TYPE_LABEL[single.q.type] || single.q.type) + ' · ' + esc(truncate(single.q.stem, 44)) + '</div>';
     } else {
-      html += '<div class="form-row"><label class="field-label">题目范围（提示词会包含以下全部题目）</label><div class="radio-pills">'
-        + '<label><input type="radio" name="ai-scope" value="filtered" ' + (aiModalMode === 'filtered' ? 'checked' : '') + '>当前筛选结果（' + filtered.length + ' 题）</label>'
-        + '<label><input type="radio" name="ai-scope" value="all" ' + (aiModalMode === 'all' ? 'checked' : '') + '>整个题库（' + all.length + ' 题）</label>'
-        + '</div></div>';
+      const wrongScope = aiModalMode === 'wrong' || aiModalMode === 'wrongPending';
+      const scopeHtml = wrongScope
+        ? '<label><input type="radio" name="ai-scope" value="wrong" ' + (aiModalMode === 'wrong' ? 'checked' : '') + '>错题本全部（' + wrongAll.length + ' 题）</label>'
+          + '<label><input type="radio" name="ai-scope" value="wrongPending" ' + (aiModalMode === 'wrongPending' ? 'checked' : '') + '>仅待订正（' + wrongPending.length + ' 题）</label>'
+        : '<label><input type="radio" name="ai-scope" value="filtered" ' + (aiModalMode === 'filtered' ? 'checked' : '') + '>当前筛选结果（' + filtered.length + ' 题）</label>'
+          + '<label><input type="radio" name="ai-scope" value="all" ' + (aiModalMode === 'all' ? 'checked' : '') + '>整个题库（' + all.length + ' 题）</label>';
+      html += '<div class="form-row"><label class="field-label">题目范围（提示词会包含以下全部题目）</label><div class="radio-pills">' + scopeHtml + '</div></div>';
     }
     html += '<div class="row" style="margin:2px 0 12px;align-items:center"><button class="btn primary" data-act="ai-copy">复制题目 + 提示词（' + list.length + ' 题）</button>'
       + '<span class="hint-text">题目很多时 AI 可能一次答不完，可先缩小范围分批发。</span></div>'
@@ -2110,32 +2179,77 @@
     render();
   }
 
-  function openRandomModal() {
+  let randomPreset = null; // null = 旧入口（可选练习/考试）；'practice' | 'exam' = 练习/模拟模式入口
+
+  function syncRandomModalState() {
+    const kindEl = document.querySelector('input[name="rd-kind"]:checked');
+    const seq = !!(kindEl && kindEl.value === 'seq');
+    const mix = $('#rd-exam-mix');
+    const unseen = $('#rd-unseen');
+    if (mix) mix.disabled = seq;
+    if (unseen) unseen.disabled = seq;
+    const examMix = !!(mix && mix.checked && !seq);
+    document.querySelectorAll('input[name="rd-count"]').forEach(function (inp) { inp.disabled = seq || examMix; });
+    if (examMix) {
+      const c = document.querySelector('input[name="rd-count"][value="100"]');
+      if (c) c.checked = true;
+    }
+  }
+
+  function openRandomModal(preset) {
     const bank = currentBank(); if (!bank) return;
+    randomPreset = (preset === 'practice' || preset === 'exam') ? preset : null;
     const total = eligibleQuestions(bank).length;
+    const title = randomPreset === 'practice' ? '练习模式' : (randomPreset === 'exam' ? '模拟模式' : '随机测验');
+    const sub = randomPreset === 'practice'
+      ? '练习模式：每题提交后立即判分并显示答案与解析；从“' + esc(bank.name) + '”的可用题（' + total + ' 题）中抽题'
+      : (randomPreset === 'exam'
+        ? '模拟模式：交卷后统一判分，未作答按错误计入；从“' + esc(bank.name) + '”的可用题（' + total + ' 题）中抽题'
+        : '从“' + esc(bank.name) + '”的可用题（' + total + ' 题）中随机抽题');
+    const defaultCount = randomPreset === 'exam' ? '100' : '20';
+    const examMixDefault = randomPreset === 'exam';
+    const modeRow = randomPreset
+      ? '<div class="form-row"><label class="field-label">模式</label><div class="ai-target" style="margin:0">'
+        + (randomPreset === 'exam'
+          ? '模拟模式（考试）：交卷后统一判分，未作答按错误计入。'
+          : '练习模式：每题提交后立即判分并显示答案与解析。')
+        + '</div></div>'
+      : '<div class="form-row"><label class="field-label">模式</label><div class="radio-pills">'
+        + '<label><input type="radio" name="rd-mode" value="practice" checked>练习（每题提交后立即看答案）</label>'
+        + '<label><input type="radio" name="rd-mode" value="exam">考试（交卷后统一看答案）</label>'
+        + '</div></div>';
+    const kindRow = randomPreset === 'practice'
+      ? '<div class="form-row"><label class="field-label">抽题方式</label><div class="radio-pills">'
+        + '<label><input type="radio" name="rd-kind" value="random" checked>随机抽题</label>'
+        + '<label><input type="radio" name="rd-kind" value="seq">顺序练习（全部可用题' + (S.settings.skipDone ? '，按设置跳过已做题' : '') + '）</label>'
+        + '</div></div>'
+      : '';
     $('#modal-root').innerHTML = '<div class="modal-mask" data-act="modal-mask"><div class="modal" role="dialog" aria-modal="true">'
-      + '<h3>随机测验</h3><div class="modal-sub">从“' + esc(bank.name) + '”的可用题（' + total + ' 题）中随机抽题</div>'
+      + '<h3>' + title + '</h3><div class="modal-sub">' + sub + '</div>'
+      + modeRow + kindRow
       + '<div class="form-row"><label class="field-label">抽多少题</label><div class="radio-pills">'
-      + ['10', '20', '30', '50', '100', 'all'].map(function (v, i) { return '<label><input type="radio" name="rd-count" value="' + v + '" ' + (v === '20' ? 'checked' : '') + '>' + (v === 'all' ? '全部' : (v === '100' ? '100 题（模拟）' : v + ' 题')) + '</label>'; }).join('')
-      + '</div></div>'
-      + '<div class="form-row"><label class="field-label">模式</label><div class="radio-pills">'
-      + '<label><input type="radio" name="rd-mode" value="practice" checked>练习（每题提交后立即看答案）</label>'
-      + '<label><input type="radio" name="rd-mode" value="exam">考试（交卷后统一看答案）</label>'
+      + ['10', '20', '30', '50', '100', 'all'].map(function (v) {
+        return '<label><input type="radio" name="rd-count" value="' + v + '" ' + (v === defaultCount ? 'checked' : '') + '>' + (v === 'all' ? '全部' : v + ' 题') + '</label>';
+      }).join('')
       + '</div></div>'
       + '<div class="form-row"><div class="check-row">'
       + '<label><input type="checkbox" id="rd-unseen"> 只抽没做过的题</label>'
-      + '<label><input type="checkbox" id="rd-exam-mix"> 考试题型（固定 100 题：单选 60 / 多选 20 / 判断 20，每题 1 分；交卷后统一判分）</label>'
+      + '<label><input type="checkbox" id="rd-exam-mix" ' + (examMixDefault ? 'checked' : '') + '> 考试题型（固定 100 题：单选 60 / 多选 20 / 判断 20；练习模式也可用）</label>'
       + '</div></div>'
       + '<div class="m-actions"><button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="random-go">开始</button></div>'
       + '</div></div>';
+    syncRandomModalState();
   }
 
   function startRandomFromModal() {
     const bank = currentBank(); if (!bank) return;
+    const kindEl = document.querySelector('input[name="rd-kind"]:checked');
+    if (kindEl && kindEl.value === 'seq') { closeModal(); startSequential(); return; }
     const examMix = !!($('#rd-exam-mix') && $('#rd-exam-mix').checked);
     let count = (document.querySelector('input[name="rd-count"]:checked') || {}).value || '20';
+    const modeVal = randomPreset || (document.querySelector('input[name="rd-mode"]:checked') || {}).value || 'practice';
+    const exam = modeVal === 'exam';
     if (examMix) count = '100';
-    const exam = examMix ? true : ((document.querySelector('input[name="rd-mode"]:checked') || {}).value === 'exam');
     const onlyUnseen = !!($('#rd-unseen') && $('#rd-unseen').checked);
     let pool = eligibleQuestions(bank);
     if (onlyUnseen) pool = pool.filter(function (q) { const p = pget(q.qid); return !p || !p.attempts; });
@@ -2148,27 +2262,27 @@
       });
       const lack = [];
       Object.keys(needs).forEach(function (tp) { if (got[tp].length < needs[tp]) lack.push((TYPE_LABEL[tp] || tp) + ' ' + got[tp].length + '/' + needs[tp]); });
-      if (lack.length) { toast('符合条件的题量不足，无法组成 100 题模拟卷：' + lack.join('、')); return; }
+      if (lack.length) { toast('符合条件的题量不足，无法组成 100 题考试题型：' + lack.join('、')); return; }
       picked = got.single.concat(got.multiple, got.judgment);
     } else {
       pool = shuffle(pool.slice());
       const n = count === 'all' ? pool.length : Math.min(parseInt(count, 10) || 20, pool.length);
       const raw = pool.slice(0, n);
-      // 不开启「考试题型」：只把题目顺序按题型排序（单选→多选→判断→填空），同题型内保持随机
       picked = raw.map(function (q, i) { return { q: q, i: i }; }).sort(function (a, b) {
         const ta = TYPE_ORDER.indexOf(a.q.type), tb = TYPE_ORDER.indexOf(b.q.type);
         return (ta < 0 ? 99 : ta) - (tb < 0 ? 99 : tb) || a.i - b.i;
       }).map(function (o) { return o.q; });
     }
     if (!picked.length) { toast('没有符合条件的题目'); return; }
-    const isMock = examMix || count === '100';
-    const examMode = examMix || exam;
+    const isMock = count === '100' || examMix;
+    const base = examMix ? (exam ? '模拟考试' : '考试题型练习')
+      : (exam ? '模拟考试' : (isMock ? '百题测验' : '随机练习'));
     closeModal();
     startQuiz({
-      mode: examMode ? 'exam' : 'practice',
-      title: isMock ? ((examMode ? '模拟考试' : '百题测验') + '（' + picked.length + ' 题）') : ((examMode ? '随机测验' : '随机练习') + '（' + picked.length + ' 题）'),
+      mode: exam ? 'exam' : 'practice',
+      title: base + '（' + picked.length + ' 题）',
       qids: picked.map(function (q) { return q.qid; }),
-      exam: examMode,
+      exam: exam,
       isMock: isMock
     });
   }
@@ -2395,8 +2509,8 @@
   // 渲染入口
   // ---------------------------------------------------------------------------
   const VIEWS = {
-    home: viewHome, quiz: viewQuiz, result: viewResult, analysis: viewAnalysis,
-    wrongbook: viewWrongBook, bank: viewBank, data: viewData
+    home: viewHome, start: viewStart, quiz: viewQuiz, result: viewResult, analysis: viewAnalysis,
+    wrongbook: viewWrongBook, bank: viewBank, data: viewData, about: viewAbout
   };
 
   function render() {
@@ -2426,12 +2540,14 @@
   const ACTIONS = {
     'nav': function (el) {
       const v = el.dataset.view;
-      if (v === 'quiz' && !S.quiz) { navigate('home'); return; }
+      if (v === 'quiz' && !S.quiz) { navigate('start'); return; }
       navigate(v);
     },
-    'toggle-theme': function () {
-      S.settings.theme = resolveDark() ? 'light' : 'dark';
-      S.settings.themeExplicit = true;
+    'set-theme': function (el) {
+      const v = el.dataset.theme;
+      if (['light', 'dark', 'system'].indexOf(v) < 0) return;
+      S.settings.theme = v;
+      S.settings.themeExplicit = v !== 'system';
       saveLS(LS.settings, S.settings); applyTheme(); render();
     },
     'toggle-fx': function () {
@@ -2462,8 +2578,10 @@
     },
     'act': function (el) { runAction(el.dataset.action, el.dataset.arg || ''); },
     'open-random': function () { openRandomModal(); },
+    'start-mode': function (el) { openRandomModal(el.dataset.mode === 'exam' ? 'exam' : 'practice'); },
     'random-go': function () { startRandomFromModal(); },
     'ai-batch': function () { openAiModal('filtered', null); },
+    'ai-wrong': function () { openAiModal('wrong', null); },
     'ai-one': function (el) {
       const qid = el.dataset.id, e = S.qmap.get(qid); if (!e) return;
       const prompt = buildAiPrompt([e.q], currentBank());
@@ -2642,15 +2760,7 @@
 
   document.addEventListener('change', function (e) {
     const t = e.target; if (!t) return;
-    if (t.id === 'rd-exam-mix') {
-      const on = !!t.checked;
-      document.querySelectorAll('input[name="rd-count"], input[name="rd-mode"]').forEach(function (inp) { inp.disabled = on; });
-      if (on) {
-        const c = document.querySelector('input[name="rd-count"][value="100"]'); if (c) c.checked = true;
-        const m = document.querySelector('input[name="rd-mode"][value="exam"]'); if (m) m.checked = true;
-      }
-      return;
-    }
+    if (t.id === 'rd-exam-mix' || t.name === 'rd-kind') { syncRandomModalState(); return; }
     if (t.name === 'ai-scope') { aiModalMode = t.value; aiModalQid = null; renderAiModal(); return; }
     if (t.id === 'bank-select') {
       const val = t.value;
