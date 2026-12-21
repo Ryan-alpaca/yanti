@@ -7,6 +7,14 @@
   <link rel="stylesheet" href="assets/app.css">
 </head>
 <body>
+  <header class="mobile-bar" id="mobile-bar">
+    <button class="mobile-brand-btn" data-act="toggle-mobile-sidebar" aria-controls="sidebar" aria-expanded="false" title="展开侧边栏" aria-label="展开侧边栏">
+      <span class="brand-mark">研</span><span>研题</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+    </button>
+    <button class="btn sm mobile-bank-btn" data-act="open-bank-picker">题库切换</button>
+  </header>
+  <div class="mobile-side-backdrop" data-act="close-mobile-sidebar" aria-hidden="true"></div>
   <div id="app">
     <aside class="sidebar" id="sidebar"></aside>
     <main class="main" id="main"></main>
