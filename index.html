@@ -3,7 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'self' https://api.github.com https://gist.githubusercontent.com; object-src 'none'; base-uri 'self'; form-action 'none'">
   <title>研题 · 学习通题库刷题与复习</title>
+  <script>
+    (function () {
+      try {
+        var s = JSON.parse(localStorage.getItem('mtq.settings.v1') || '{}');
+        var t = s.themeExplicit === true ? s.theme : 'system';
+        var dark = t === 'dark' || (t === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      } catch (e) { /* 忽略，由主脚本应用主题 */ }
+    })();
+  </script>
   <link rel="stylesheet" href="assets/app.css">
 </head>
 <body>
@@ -12,7 +23,9 @@
       <span class="brand-mark">研</span><span>研题</span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
     </button>
-    <button class="btn sm mobile-bank-btn" data-act="open-bank-picker">题库切换</button>
+    <button class="mobile-start-btn" data-act="nav" data-view="start" title="开始练习" aria-label="开始练习">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5z"/></svg>
+    </button>
   </header>
   <div class="mobile-side-backdrop" data-act="close-mobile-sidebar" aria-hidden="true"></div>
   <div id="app">
