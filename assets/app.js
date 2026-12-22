@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.16.0';
+  const APP_VERSION = '0.17.0';
   const LS = {
     banks: 'mtq.banks.v1',
     progress: 'mtq.progress.v1',
@@ -43,9 +43,10 @@
     params: {},
     freshView: false,
     showSheet: false,
-    bankFilter: { q: '', cat: '', type: '', mark: '' },
+    bankFilter: { q: '', cat: '', type: '', diff: '', mark: '' },
     bankLimit: 60,
     expanded: new Set(),
+    wrongExpanded: new Set(),
     bankShowAll: false
   };
 
@@ -56,10 +57,12 @@
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
   const SYNC_FILE = 'yanti-sync.json';
-  let syncCfg = { enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0 };
+  let syncCfg = { enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0, lastPullAt: 0 };
   let syncBusy = false;
   let syncApplying = false;
   let syncTimer = null;
+  let syncTicker = null; // 定时同步的周期计时器
+  let syncPendingPush = false;
   let syncConflictPending = false;
   let syncUiMsg = '';
   let syncPendingRemote = null;
@@ -118,13 +121,13 @@
         wrong: [[392, 0, 0.14], [294, 0.11, 0.24]],
         finish: [[523, 0, 0.1], [659, 0.1, 0.1], [784, 0.2, 0.1], [1046, 0.3, 0.28]]
       };
-      const gains = { tick: 1.6, right: 1.05, wrong: 1.8, finish: 1.1 };
+      // 所有音效统一音量：同一波形、同一增益，仅靠音高序列区分（答错=下行两音）
       const seq = seqs[kind] || [];
       const now = sfxAudio.currentTime;
-      const master = 0.30 * (S.settings && typeof S.settings.sfxVol === 'number' ? S.settings.sfxVol : 1) * (gains[kind] || 1);
+      const master = 0.35 * (S.settings && typeof S.settings.sfxVol === 'number' ? S.settings.sfxVol : 1);
       seq.forEach(function (n) {
         const o = sfxAudio.createOscillator(), g = sfxAudio.createGain();
-        o.type = kind === 'wrong' ? 'sawtooth' : 'sine';
+        o.type = 'sine';
         o.frequency.value = n[0];
         const t0 = now + n[1];
         g.gain.setValueAtTime(0.0001, t0);
@@ -376,6 +379,7 @@
       options: (type === 'single' || type === 'multiple') ? options : [],
       answer: ans,
       category: String(r.category || '').trim(),
+      difficulty: ['难', '中', '易'].indexOf(r.difficulty) >= 0 ? r.difficulty : '',
       explanation: String(r.explanation || '').trim(),
       memoryKeywords: Array.isArray(r.memoryKeywords) ? r.memoryKeywords.map(String) : []
     };
@@ -898,6 +902,8 @@
     const exam = !!opts.exam;
     let list = eligibleQuestions(bank);
     if (category) list = list.filter(function (q) { return q.category === category; });
+    const diffF = ['难', '中', '易'].indexOf(S.settings.diffFilter) >= 0 ? S.settings.diffFilter : '';
+    if (diffF) list = list.filter(function (q) { return q.difficulty === diffF; });
     const skip = !!S.settings.skipDone;
     let skipped = 0;
     if (skip) {
@@ -906,7 +912,7 @@
       skipped = before - list.length;
     }
     if (!list.length) {
-      toast(skip ? '没有未做过的题了，可关闭「只做未做题」' : '没有可练习的题目');
+      toast(diffF && !skip ? ('没有难度「' + diffF + '」的可练习题目') : (skip ? '没有未做过的题了，可关闭「只做未做题」' : '没有可练习的题目'));
       return;
     }
     startQuiz({
@@ -928,6 +934,9 @@
     const rawCount = S.settings.randomCount || '20';
     const count = rawCount === 'all' ? '20' : rawCount;
     let pool = eligibleQuestions(bank);
+    const diffF = ['难', '中', '易'].indexOf(S.settings.diffFilter) >= 0 ? S.settings.diffFilter : '';
+    if (diffF) pool = pool.filter(function (q) { return q.difficulty === diffF; });
+    if (!pool.length && diffF) { toast('没有难度「' + diffF + '」的可练习题目，可换一个难度或选「全部难度」'); return; }
     if (skip) pool = pool.filter(function (q) { const p = pget(q.qid); return !p || !p.attempts; });
     let picked = [];
     if (examMix) {
@@ -1225,6 +1234,12 @@
   // ---------------------------------------------------------------------------
   function typePill(type) { return '<span class="pill type-' + type + '">' + (TYPE_LABEL[type] || type) + '</span>'; }
   function catPill(cat) { return cat && cat !== '未分类' ? '<span class="pill cat">' + esc(cat) + '</span>' : ''; }
+  // 难易度三档标签（难=红 / 中=黄 / 易=绿），没有数据的题不显示
+  function diffPill(q) {
+    const d = q && q.difficulty;
+    if (d !== '难' && d !== '中' && d !== '易') return '';
+    return '<span class="pill ' + (d === '难' ? 'bad' : (d === '中' ? 'amber' : 'ok')) + '" title="难易度">' + d + '</span>';
+  }
   function bankHasCats(bank) { return !!(bank && bank.questions.some(function (q) { return q.category && q.category !== '未分类'; })); }
   function chapterNo(name) {
     const m = String(name || '').match(/^第([一二三四五六七八九十]+)章/);
@@ -1237,7 +1252,7 @@
     return 999;
   }
 
-  function knowledgeHTML(q) {
+  function knowledgeHTML(q, item) {
     const n = getNote(q.qid);
     const optKeys = Object.keys(n.options).filter(function (k) { return n.options[k]; });
     const kws = q.memoryKeywords && q.memoryKeywords.length;
@@ -1247,17 +1262,29 @@
     if (n.mnemonic) html += '<div class="ans-text"><b>速记：</b>' + esc(n.mnemonic) + '</div>';
     if (n.note) html += '<div class="ans-text" style="margin-top:4px"><b>说明：</b>' + esc(n.note) + '</div>';
     if (optKeys.length) {
-      html += '<div class="opt-note-list">' + q.options.map(function (opt, i) {
-        const L = letterOf(i), t = n.options[L];
-        if (!t) return '';
-        return '<div class="opt-note-item"><span class="k">' + L + ' 项</span><span class="v">' + esc(t) + '</span></div>';
-      }).join('') + '</div>';
+      // 开启选项乱序后，逐选项备注按「当前界面看到的顺序与字母」显示，保证与所见一致
+      const perm = item ? permOf(item, q) : null;
+      let rows = '';
+      if (perm && perm.length === q.options.length) {
+        perm.forEach(function (origIdx, dispIdx) {
+          const t = n.options[letterOf(origIdx)];
+          if (!t) return;
+          rows += '<div class="opt-note-item"><span class="k">' + letterOf(dispIdx) + ' 项</span><span class="v">' + esc(t) + '</span></div>';
+        });
+      } else {
+        rows = q.options.map(function (opt, i) {
+          const L = letterOf(i), t = n.options[L];
+          if (!t) return '';
+          return '<div class="opt-note-item"><span class="k">' + L + ' 项</span><span class="v">' + esc(t) + '</span></div>';
+        }).join('');
+      }
+      html += '<div class="opt-note-list">' + rows + '</div>';
     }
     return html + '</div>';
   }
 
-  function markLabel(key, on) {
-    if (key === 'done') return (on ? '✓ ' : '') + '已掌握 / 不用写';
+  function markLabel(key, on, short) {
+    if (key === 'done') return (on ? '✓ ' : '') + (short ? '已掌握' : '已掌握 / 不用写');
     if (key === 'star') return (on ? '★ ' : '☆ ') + '重点';
     if (key === 'unsure') return (on ? '● ' : '○ ') + '存疑';
     return '';
@@ -1289,10 +1316,10 @@
       + '</div>';
   }
 
-  function markButtonsHTML(qid) {
+  function markButtonsHTML(qid, short) {
     const m = getMark(qid);
     const b = function (key, on) {
-      return '<button class="btn sm ' + (on ? 'active-chip' : '') + '" data-act="mark" data-key="' + key + '" data-id="' + qid + '">' + markLabel(key, on) + '</button>';
+      return '<button class="btn sm ' + (on ? 'active-chip' : '') + '" data-act="mark" data-key="' + key + '" data-id="' + qid + '">' + markLabel(key, on, short) + '</button>';
     };
     return b('done', m.done) + b('star', m.star) + b('unsure', m.unsure);
   }
@@ -1310,7 +1337,7 @@
       html += '<div class="fb-answers"><span>答案：<span class="ans-ok">' + esc(formatAnswerText(q, q.answer)) + '</span></span></div>';
     }
     if (q.explanation) html += '<div class="fb-block"><div class="fb-label">题库解析</div><div class="ans-text">' + esc(q.explanation) + '</div></div>';
-    html += knowledgeHTML(q);
+    html += knowledgeHTML(q, item);
     if (!ok) {
       html += '<div class="tag-row"><span class="tag-label">错因标注（可选）：</span>'
         + ERROR_TAGS.map(function (t) { return '<button class="tag-chip ' + (item.errorTag === t ? 'on' : '') + '" data-act="err-tag" data-tag="' + esc(t) + '">' + esc(t) + '</button>'; }).join('')
@@ -1349,7 +1376,7 @@
     const locked = item.submitted;
     const m = getMark(q.qid);
     let html = '<div class="q-meta">'
-      + typePill(q.type) + catPill(q.category)
+      + typePill(q.type) + catPill(q.category) + diffPill(q)
       + '<span class="q-no">第 ' + q.no + ' 题 · 本组 ' + (quiz.index + 1) + '/' + quiz.items.length + '</span>'
       + '<span class="q-mark-pills" data-mark-pills="' + q.qid + '">' + markPillsHTML(q.qid) + '</span>'
       + '</div>';
@@ -1484,7 +1511,7 @@
     const badge = d.correct === true
       ? '<span class="pill ok">答对</span>'
       : (blank ? '<span class="pill">未作答</span>' : (partial ? '<span class="pill amber">半对（少选）</span>' : '<span class="pill bad">答错</span>'));
-    html += '<div class="q-meta"><span class="q-no">#' + (idx + 1) + '</span>' + typePill(q.type) + catPill(q.category)
+    html += '<div class="q-meta"><span class="q-no">#' + (idx + 1) + '</span>' + typePill(q.type) + catPill(q.category) + diffPill(q)
       + badge
       + (d.errorTag ? '<span class="pill amber">错因：' + esc(d.errorTag) + '</span>' : '')
       + '</div>';
@@ -1694,11 +1721,15 @@
     const kind = S.settings.randomKind === 'seq' ? 'seq' : 'random';
     const count = ['10', '20', '30', '50', '100', 'all'].indexOf(S.settings.randomCount) >= 0 ? S.settings.randomCount : '20';
     const examMix = !!S.settings.examMix;
+    const diffF = ['难', '中', '易'].indexOf(S.settings.diffFilter) >= 0 ? S.settings.diffFilter : '';
+    const diffCounts = { '难': 0, '中': 0, '易': 0 };
+    bank.questions.forEach(function (q) { if (diffCounts[q.difficulty] !== undefined) diffCounts[q.difficulty]++; });
+    const availN = diffF ? bank.questions.filter(function (q) { return !isDone(q.qid) && q.difficulty === diffF; }).length : st.eligible;
     const pill = function (key, val, label, on, disabled) {
       return '<button class="seg-pill' + (on ? ' on' : '') + '" data-act="set-opt" data-key="' + key + '" data-val="' + val + '" aria-pressed="' + (on ? 'true' : 'false') + '" ' + (disabled ? 'disabled' : '') + '>' + label + '</button>';
     };
     let html = '<div class="main-inner">';
-    html += '<div class="page-head"><div><h1>开始练习</h1><p class="sub">' + esc(bank.name) + ' · 可用 ' + st.eligible + ' 题' + (st.attempted ? ' · 已做 ' + st.attempted + ' 题' : '') + '</p></div></div>';
+    html += '<div class="page-head"><div><h1>开始练习</h1><p class="sub">' + esc(bank.name) + ' · 可用 ' + availN + ' 题' + (diffF ? '（难度「' + diffF + '」）' : '') + (st.attempted ? ' · 已做 ' + st.attempted + ' 题' : '') + '</p></div></div>';
     html += '<div class="start-modes">'
       + '<button class="mode-tile practice" data-act="start-mode" data-mode="practice">'
       + '<span class="mode-ico"><svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/><path d="M9.5 8.5l4.5 2.5-4.5 2.5z"/></svg></span>'
@@ -1721,6 +1752,12 @@
       + '<div class="qs-row' + (kind === 'seq' ? ' is-disabled' : '') + '" id="qs-count-row"><span class="qs-label">题量</span><div class="seg-pills" id="qs-count" role="group" aria-label="题量">'
       + [['10', '10 题'], ['20', '20 题'], ['30', '30 题'], ['50', '50 题'], ['100', '100 题'], ['all', '全部']].map(function (v) {
         return pill('randomCount', v[0], v[1], v[0] === count, kind === 'seq' || (examMix && v[0] === 'all'));
+      }).join('')
+      + '</div></div>'
+      + '<div class="qs-row" id="qs-diff-row"><span class="qs-label">只刷难度</span><div class="seg-pills" role="group" aria-label="只刷难度">'
+      + pill('diffFilter', '', '全部难度', !diffF, false)
+      + ['难', '中', '易'].map(function (d) {
+        return pill('diffFilter', d, d + '（' + diffCounts[d] + '）', diffF === d, !diffCounts[d]);
       }).join('')
       + '</div></div>'
       + '<div class="qs-toggles">'
@@ -1751,6 +1788,11 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
       b.disabled = kind === 'seq' || (examMix && b.dataset.val === 'all');
       if (b.disabled) b.classList.remove('on');
+    });
+    box.querySelectorAll('[data-act="set-opt"][data-key="diffFilter"]').forEach(function (b) {
+      const on = b.dataset.val === (S.settings.diffFilter || '');
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     const countRow = document.getElementById('qs-count-row');
     if (countRow) countRow.classList.toggle('is-disabled', kind === 'seq');
@@ -1862,7 +1904,7 @@
       + '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paused ? '<path d="M8 5l11 7-11 7z"/>' : '<path d="M8 5v14M16 5v14"/>') + '</svg><span>' + (paused ? '继续' : '暂停') + '</span></button>';
     const finishBtn = quiz.exam
       ? '<button class="btn quiz-util" data-act="finish-exam"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M9 9h6M9 13h6"/></svg><span>交卷</span></button>'
-      : '<button class="btn quiz-util" data-act="finish-practice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span>结束练习</span></button>';
+      : '<button class="btn quiz-util" data-act="finish-practice"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg><span>结束</span></button>';
     const sheetPanel = (S.showSheet && !paused) ? '<div class="sheet-panel" id="answer-sheet">' + sheetHTML() + '</div>' : '';
     return '<div class="main-inner"><div class="quiz-wrap">'
       + '<div class="quiz-top"><span class="q-title">' + esc(quiz.title) + '</span>'
@@ -2008,7 +2050,16 @@
     const row = function (q, fixedFlag) {
       const p = S.progress[q.qid];
       const tags = p.errorTags ? Object.keys(p.errorTags).filter(function (k) { return p.errorTags[k] > 0; }) : [];
-      return '<div class="bank-item"><div class="bi-head">' + typePill(q.type) + catPill(q.category)
+      const open = S.wrongExpanded.has(q.qid);
+      let detail = '';
+      if (open) {
+        detail = '<div class="bi-detail"><div class="review-line">'
+          + '<span>正确答案：<b class="ok">' + esc(formatAnswerText(q, q.answer)) + '</span></div>'
+          + (q.explanation ? '<div class="fb-block"><div class="fb-label">题库解析</div><div class="ans-text">' + esc(q.explanation) + '</div></div>' : '')
+          + knowledgeHTML(q)
+          + '</div>';
+      }
+      return '<div class="bank-item"><div class="bi-head">' + typePill(q.type) + catPill(q.category) + diffPill(q)
         + '<span class="q-no">#' + q.no + '</span>'
         + '<span class="pill bad">错 ' + p.wrong + ' 次</span>'
         + (fixedFlag ? '<span class="pill ok">已订正 · 待巩固</span>' : '')
@@ -2016,11 +2067,13 @@
         + (tags.map(function (t) { return '<span class="pill amber">' + esc(t) + '</span>'; }).join(''))
         + '</div>'
         + '<div class="stem">' + renderStem(q.stem) + '</div>'
-        + '<div class="hint-text">正确答案：' + esc(formatAnswerText(q, q.answer)) + ' · 上次作答：' + fmtDateTime(p.lastAt) + '</div>'
+        + (open ? '' : '<div class="hint-text">上次作答：' + fmtDateTime(p.lastAt) + '</div>')
+        + detail
         + '<div class="bi-foot">'
         + '<button class="btn sm primary" data-act="redo-one" data-id="' + q.qid + '">重做此题</button>'
-        + '<button class="btn sm" data-act="note-edit" data-id="' + q.qid + '">补充知识 / 解析</button>'
-        + markButtonsHTML(q.qid)
+        + '<button class="btn sm" data-act="toggle-wrong-answer" data-id="' + q.qid + '">' + (open ? '收起答案' : '看答案') + '</button>'
+        + '<button class="btn sm" data-act="note-edit" data-id="' + q.qid + '">补充</button>'
+        + markButtonsHTML(q.qid, true)
         + '</div></div>';
     };
     let html = '<div class="main-inner">';
@@ -2159,6 +2212,7 @@
     return bank.questions.filter(function (q) {
       if (f.cat && q.category !== f.cat) return false;
       if (f.type && q.type !== f.type) return false;
+      if (f.diff && q.difficulty !== f.diff) return false;
       if (f.mark) {
         const p = pget(q.qid);
         if (f.mark === 'star' && !isStar(q.qid)) return false;
@@ -2207,8 +2261,8 @@
       detail = '<div class="hint-text">' + q.options.length + ' 个选项</div>';
     }
     let html = '<div class="bank-item"><div class="bi-head">'
-      + typePill(q.type) + catPill(q.category) + '<span class="q-no">#' + q.no + '</span>'
-      + (isDone(q.qid) ? '<span class="pill ok">已掌握 / 不用写</span>' : (isAutoMastered(q.qid) ? '<span class="pill ok">已掌握</span>' : ''))
+      + typePill(q.type) + catPill(q.category) + diffPill(q) + '<span class="q-no">#' + q.no + '</span>'
+      + (isDone(q.qid) ? '<span class="pill ok">已掌握</span>' : (isAutoMastered(q.qid) ? '<span class="pill ok">已掌握</span>' : ''))
       + (isStar(q.qid) ? '<span class="pill amber">重点</span>' : '')
       + (isUnsure(q.qid) ? '<span class="pill amber">存疑</span>' : '')
       + (p && p.wrong > 0 && !isMastered(q.qid) ? '<span class="pill bad">错 ' + p.wrong + ' 次</span>' : '')
@@ -2218,8 +2272,8 @@
       + (showAns ? opts : '')
       + detail
       + '<div class="bi-foot">'
-      + (S.bankShowAll ? '' : '<button class="btn sm" data-act="toggle-expand" data-id="' + q.qid + '">' + (expanded ? '收起' : '答案 / 解析') + '</button>')
-      + markButtonsHTML(q.qid)
+      + (S.bankShowAll ? '' : '<button class="btn sm" data-act="toggle-expand" data-id="' + q.qid + '">' + (expanded ? '收起' : '看答案') + '</button>')
+      + markButtonsHTML(q.qid, true)
       + '</div></div>';
     return html;
   }
@@ -2255,7 +2309,8 @@
       + '<input class="input" id="bank-search" type="search" placeholder="搜索题干或选项…" aria-label="搜索题干或选项" value="' + esc(f.q) + '">'
       + (cats.length ? '<select class="select" id="bank-cat" aria-label="按章节筛选"><option value="">全部章节</option>' + cats.map(function (c) { return '<option value="' + esc(c) + '" ' + (f.cat === c ? 'selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' : '')
       + '<select class="select" id="bank-type" aria-label="按题型筛选"><option value="">全部题型</option>' + TYPE_ORDER.filter(function (t) { return bank.questions.some(function (q) { return q.type === t; }); }).map(function (t) { return '<option value="' + t + '" ' + (f.type === t ? 'selected' : '') + '>' + TYPE_LABEL[t] + '</option>'; }).join('') + '</select>'
-      + '<select class="select" id="bank-mark" aria-label="按状态筛选"><option value="">全部状态</option><option value="wrong" ' + (f.mark === 'wrong' ? 'selected' : '') + '>错题（未掌握）</option><option value="unseen" ' + (f.mark === 'unseen' ? 'selected' : '') + '>未做</option><option value="mastered" ' + (f.mark === 'mastered' ? 'selected' : '') + '>已掌握 / 不用写</option><option value="star" ' + (f.mark === 'star' ? 'selected' : '') + '>重点</option><option value="unsure" ' + (f.mark === 'unsure' ? 'selected' : '') + '>存疑</option></select>'
+      + (bank.questions.some(function (q) { return q.difficulty; }) ? '<select class="select" id="bank-diff" aria-label="按难易度筛选"><option value="">全部难度</option>' + ['难', '中', '易'].filter(function (d) { return bank.questions.some(function (q) { return q.difficulty === d; }); }).map(function (d) { return '<option value="' + d + '" ' + (f.diff === d ? 'selected' : '') + '>' + d + '度</option>'; }).join('') + '</select>' : '')
+      + '<select class="select" id="bank-mark" aria-label="按状态筛选"><option value="">全部状态</option><option value="wrong" ' + (f.mark === 'wrong' ? 'selected' : '') + '>错题（未掌握）</option><option value="unseen" ' + (f.mark === 'unseen' ? 'selected' : '') + '>未做</option><option value="mastered" ' + (f.mark === 'mastered' ? 'selected' : '') + '>已掌握</option><option value="star" ' + (f.mark === 'star' ? 'selected' : '') + '>重点</option><option value="unsure" ' + (f.mark === 'unsure' ? 'selected' : '') + '>存疑</option></select>'
       + '<button class="btn sm ' + (S.bankShowAll ? 'active-chip' : '') + '" data-act="bank-showall">背题模式：' + (S.bankShowAll ? '开' : '关') + '</button>'
       + '<button class="btn sm" data-act="ai-batch">AI 批量解析</button>'
       + '<span class="muted" id="bank-count" style="font-size:12.5px"></span>'
@@ -2848,7 +2903,7 @@
     if (S.quiz && !confirm('切换课程会放弃当前未完成的练习，确定切换吗？')) return false;
     S.quiz = null; saveQuiz();
     S.bankId = val; S.settings.currentBank = val; saveLS(LS.settings, S.settings);
-    S.bankFilter = { q: '', cat: '', type: '', mark: '' }; S.bankLimit = 60; S.expanded = new Set(); S.showSheet = false;
+    S.bankFilter = { q: '', cat: '', type: '', diff: '', mark: '' }; S.bankLimit = 60; S.expanded = new Set(); S.wrongExpanded = new Set(); S.showSheet = false;
     if (S.view === 'quiz' || S.view === 'result') S.view = 'home';
     closeModal(); setMobileSidebar(false);
     render();
@@ -2874,12 +2929,22 @@
     const q = entry.q;
     const note = getNote(qid);
     const m = getMark(qid);
+    // 若当前正在答题且开启了选项乱序，按界面上的显示顺序与字母列出选项，
+    // 但仍按原始选项字母保存，保证不同次练习之间备注与选项的对应关系不变
+    const cur = curItem();
+    const perm = (cur && cur.qid === qid) ? permOf(cur, q) : null;
     const optRows = q.options.length ? '<div class="form-row"><label class="field-label">选项辨析（为什么对 / 为什么错 / 易混点）</label>'
-      + q.options.map(function (o, i) {
-        const L = letterOf(i);
-        return '<div class="opt-note-row"><span class="opt-key">' + L + '</span><span class="opt-text">' + esc(o) + '</span>'
-          + '<textarea class="input" data-opt-note="' + L + '" rows="1" placeholder="写一句：为什么对/错…">' + esc(note.options[L] || '') + '</textarea></div>';
-      }).join('') + '</div>' : '';
+      + (perm && perm.length === q.options.length
+        ? perm.map(function (origIdx, dispIdx) {
+          const L = letterOf(origIdx);
+          return '<div class="opt-note-row"><span class="opt-key">' + letterOf(dispIdx) + '</span><span class="opt-text">' + esc(q.options[origIdx]) + '</span>'
+            + '<textarea class="input" data-opt-note="' + L + '" rows="1" placeholder="写一句：为什么对/错…">' + esc(note.options[L] || '') + '</textarea></div>';
+        }).join('')
+        : q.options.map(function (o, i) {
+          const L = letterOf(i);
+          return '<div class="opt-note-row"><span class="opt-key">' + L + '</span><span class="opt-text">' + esc(o) + '</span>'
+            + '<textarea class="input" data-opt-note="' + L + '" rows="1" placeholder="写一句：为什么对/错…">' + esc(note.options[L] || '') + '</textarea></div>';
+        }).join('')) + '</div>' : '';
     $('#modal-root').innerHTML = '<div class="modal-mask" data-act="modal-mask"><div class="modal" role="dialog" aria-modal="true">'
       + '<h3>补充知识与标注</h3>'
       + '<div class="modal-sub">' + TYPE_LABEL[q.type] + (q.category ? ' · ' + esc(q.category) : '') + ' — ' + esc(truncate(q.stem, 70)) + '</div>'
@@ -3166,7 +3231,9 @@
       if (typeof raw[k] === 'boolean') next[k] = raw[k];
     });
     if (raw.randomKind === 'random' || raw.randomKind === 'seq') next.randomKind = raw.randomKind;
+    if (typeof raw.syncIntervalMin === 'number' && SYNC_INTERVALS.indexOf(raw.syncIntervalMin) >= 0) next.syncIntervalMin = raw.syncIntervalMin;
     if (['10', '20', '30', '50', '100', 'all'].indexOf(raw.randomCount) >= 0) next.randomCount = raw.randomCount;
+    if (raw.diffFilter === '' || ['难', '中', '易'].indexOf(raw.diffFilter) >= 0) next.diffFilter = raw.diffFilter;
     if (typeof raw.sfxVol === 'number' && isFinite(raw.sfxVol)) next.sfxVol = Math.max(0, Math.min(1, raw.sfxVol));
     if (typeof raw.bgmVol === 'number' && isFinite(raw.bgmVol)) next.bgmVol = Math.max(0, Math.min(1, raw.bgmVol));
     if (typeof raw.sidebarW === 'number' && isFinite(raw.sidebarW)) next.sidebarW = Math.max(180, Math.min(460, Math.round(raw.sidebarW)));
@@ -3290,14 +3357,50 @@
     try { localStorage.setItem(LS.sync, JSON.stringify(syncCfg)); }
     catch (e) { toast('保存云同步配置失败（本地存储空间不足）'); }
   }
+  const SYNC_INTERVALS = [0, 1, 3, 5, 10, 30]; // 0 = 关闭定时同步，其余为分钟
+  function syncIntervalMin() {
+    const v = parseInt(S.settings.syncIntervalMin, 10);
+    return (isFinite(v) && v >= 0 && SYNC_INTERVALS.indexOf(v) >= 0) ? v : 10;
+  }
+  function syncAutoEnabled() { return syncIntervalMin() > 0; }
+  // 定时同步：每到一个间隔就同步一次（拉取云端更新 + 上传本机待同步改动）；
+  // 改设置 / 连接 / 断开时都会重新调度，保证设置即时生效。
+  function startSyncTicker() {
+    if (syncTicker) { clearTimeout(syncTicker); syncTicker = null; }
+    if (!syncIsEnabled() || !syncAutoEnabled()) return;
+    syncTicker = setTimeout(function () {
+      syncTicker = null;
+      syncSmart(false);
+      startSyncTicker();
+    }, syncIntervalMin() * 60000);
+  }
   function scheduleSyncPush() {
     if (!syncIsEnabled() || syncApplying || syncConflictPending) return;
+    syncPendingPush = true;
+    if (!syncAutoEnabled()) { updateSyncStatusDom(); return; }
     if (syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(function () { syncTimer = null; syncSmart(false); }, 1800);
+    const interval = syncIntervalMin() * 60000;
+    const elapsed = Date.now() - (syncCfg.lastSyncedAt || 0);
+    // 已到间隔：稍作防抖立即同步；未到间隔：等周期计时器到点再一起同步
+    const delay = elapsed >= interval ? 1500 : -1;
+    if (delay < 0) { updateSyncStatusDom(); return; }
+    syncTimer = setTimeout(function () { syncTimer = null; syncPendingPush = false; syncSmart(false); }, delay);
+  }
+  function syncStatusText() {
+    let base = syncUiMsg || (syncCfg.lastSyncedAt ? '上次同步：' + fmtDateTime(syncCfg.lastSyncedAt) : '已连接，等待首次同步');
+    if (!syncUiMsg) {
+      if (!syncAutoEnabled()) base += ' · 定时同步已关闭（打开应用时仍会自动同步一次，可手动同步）';
+      else if (!syncCfg.lastSyncedAt) base += ' · 定时同步：每 ' + syncIntervalMin() + ' 分钟（即将同步）';
+      else if (syncPendingPush) {
+        const next = new Date((syncCfg.lastSyncedAt || 0) + syncIntervalMin() * 60000);
+        base += ' · 有待同步改动，下次定时同步：' + fmtDateTime(next.getTime());
+      } else base += ' · 定时同步：每 ' + syncIntervalMin() + ' 分钟';
+    }
+    return base;
   }
   function updateSyncStatusDom() {
     const el = document.getElementById('sync-status'); if (!el) return;
-    el.textContent = syncUiMsg || (syncCfg.lastSyncedAt ? '上次同步：' + fmtDateTime(syncCfg.lastSyncedAt) : '已连接，等待首次同步');
+    el.textContent = syncStatusText();
   }
   function syncErrorText(err) { return err && err.message ? err.message : '未知错误'; }
 
@@ -3347,7 +3450,7 @@
     return { gist: gist, payload: parsed.payload, updatedAt: parsed.updatedAt, hash: parsed.hash };
   }
 
-  async function pushLocal(payload, hash, opts) {
+  async   function pushLocal(payload, hash, opts) {
     opts = opts || {};
     const content = JSON.stringify(payload);
     const res = await ghRequest(syncCfg.token, '/gists/' + encodeURIComponent(syncCfg.gistId), {
@@ -3357,6 +3460,7 @@
     syncCfg.lastSyncHash = hash;
     syncCfg.lastSyncedAt = Date.now();
     syncConflictPending = false;
+    syncPendingPush = false;
     syncUiMsg = '已上传到云端（' + fmtDateTime(syncCfg.lastSyncedAt) + '）';
     saveSyncCfg();
     updateSyncStatusDom();
@@ -3373,6 +3477,7 @@
     syncCfg.lastSyncHash = remote.hash;
     syncCfg.lastSyncedAt = Date.now();
     syncConflictPending = false;
+    syncPendingPush = false;
     syncPendingRemote = null;
     syncUiMsg = '已从云端拉取（' + fmtDateTime(syncCfg.lastSyncedAt) + '）';
     saveSyncCfg();
@@ -3389,6 +3494,7 @@
     if (manual) { syncUiMsg = '正在同步…'; updateSyncStatusDom(); }
     try {
       const remote = await fetchRemoteGist();
+      syncCfg.lastPullAt = Date.now();
       const localPayload = buildBackupPayload();
       const localHash = backupHash(localPayload);
       if (remote.hash === localHash) {
@@ -3396,6 +3502,7 @@
         syncCfg.lastSyncHash = localHash;
         syncCfg.lastSyncedAt = Date.now();
         syncConflictPending = false;
+        syncPendingPush = false;
         syncUiMsg = '已是最新（' + fmtDateTime(syncCfg.lastSyncedAt) + '）';
         saveSyncCfg(); updateSyncStatusDom();
         if (manual) toast('云端与本机一致，已是最新');
@@ -3453,7 +3560,7 @@
       const gists = await ghRequest(token, '/gists?per_page=100');
       const found = Array.isArray(gists) ? gists.filter(function (g) { return g && g.files && g.files[SYNC_FILE]; })[0] : null;
       if (found) {
-        syncCfg = { enabled: true, token: token, gistId: found.id, filename: SYNC_FILE, githubLogin: (user && user.login) || '', lastRemoteUpdatedAt: found.updated_at || '', lastSyncHash: '', lastSyncedAt: 0 };
+        syncCfg = { enabled: true, token: token, gistId: found.id, filename: SYNC_FILE, githubLogin: (user && user.login) || '', lastRemoteUpdatedAt: found.updated_at || '', lastSyncHash: '', lastSyncedAt: 0, lastPullAt: 0 };
         saveSyncCfg(); syncUiMsg = '已找到云端同步，正在比较…';
         render(); updateSyncStatusDom();
         await syncSmart(true);
@@ -3468,6 +3575,7 @@
         render(); updateSyncStatusDom();
         toast('已创建同步 Gist（私密），之后会自动同步');
       }
+      startSyncTicker();
     } catch (err) {
       syncUiMsg = '连接失败：' + syncErrorText(err);
       updateSyncStatusDom();
@@ -3512,10 +3620,18 @@
         + '<p class="hint-text" style="margin:8px 0 0"><a href="https://github.com/settings/tokens/new?scopes=gist&description=yanti-sync" target="_blank" rel="noopener noreferrer">去 GitHub 创建 token（只勾 gist）</a> · '
         + '<span id="sync-status">' + esc(syncUiMsg || '还没有连接云同步') + '</span></p></div>';
     }
+    const intv = syncIntervalMin();
+    const intvPills = SYNC_INTERVALS.map(function (m) {
+      const on = m === intv;
+      const label = m === 0 ? '关闭' : (m + ' 分钟');
+      return '<button class="seg-pill' + (on ? ' on' : '') + '" data-act="set-sync-interval" data-val="' + m + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + label + '</button>';
+    }).join('');
     return '<div class="card sync-card"><h3 class="card-title">云同步（GitHub Gist）</h3>'
-      + '<p class="hint-text" style="margin:0 0 10px">已连接 <b>' + esc(syncCfg.githubLogin ? '@' + syncCfg.githubLogin : 'GitHub') + '</b> 的 Gist：<code>' + esc(syncCfg.gistId) + '</code>。改动自动上传，打开页面自动拉取。</p>'
-      + '<div class="row"><button class="btn primary" data-act="sync-now">立即同步</button><button class="btn" data-act="sync-pull">拉取云端</button><button class="btn" data-act="sync-push">上传本机</button><button class="btn danger" data-act="sync-disconnect">断开云同步</button></div>'
-      + '<p class="hint-text" style="margin:8px 0 0" id="sync-status">' + esc(syncUiMsg || (syncCfg.lastSyncedAt ? '上次同步：' + fmtDateTime(syncCfg.lastSyncedAt) : '已连接，等待首次同步')) + '</p></div>';
+      + '<p class="hint-text" style="margin:0 0 10px">已连接 <b>' + esc(syncCfg.githubLogin ? '@' + syncCfg.githubLogin : 'GitHub') + '</b> 的 Gist：<code>' + esc(syncCfg.gistId) + '</code>。每次打开应用会自动同步一次，之后按下方间隔定时同步；也可以随时手动同步。</p>'
+      + '<div class="qs-row sync-interval-row" style="margin-bottom:10px"><span class="qs-label" style="width:auto;white-space:nowrap">定时同步间隔</span><div class="seg-pills" role="group" aria-label="定时同步间隔">' + intvPills + '</div></div>'
+      + '<div class="row"><button class="btn primary" data-act="sync-now">立即同步</button><button class="btn" data-act="sync-push">上传本机</button><button class="btn" data-act="sync-pull">拉取云端</button><button class="btn danger" data-act="sync-disconnect">断开云同步</button></div>'
+      + '<p class="hint-text" style="margin:8px 0 0">每个间隔到点会自动同步一次（拉取云端更新并上传本机改动），改动设置后立即生效；间隔越短越容易触发 GitHub 限流，建议 5～10 分钟以上。</p>'
+      + '<p class="hint-text" style="margin:8px 0 0" id="sync-status">' + esc(syncStatusText()) + '</p></div>';
   }
 
   function exportNotes() {
@@ -3675,8 +3791,12 @@
       else if (key === 'randomCount' && ['10', '20', '30', '50', '100', 'all'].indexOf(val) >= 0) {
         if (S.settings.randomKind === 'seq' || (S.settings.examMix && val === 'all')) return;
         S.settings.randomCount = val;
+      } else if (key === 'diffFilter' && (val === '' || ['难', '中', '易'].indexOf(val) >= 0)) {
+        S.settings.diffFilter = val;
       } else return;
       saveLS(LS.settings, S.settings); syncStartSettingsDom(); sfx('tick');
+      // 难度筛选影响副标题的可用题数，需要整页重渲染
+      if (key === 'diffFilter') render();
     },
     'intro-ok': function () {
       const cb = $('#intro-noshow');
@@ -3781,6 +3901,11 @@
       if (S.expanded.has(qid)) S.expanded.delete(qid); else S.expanded.add(qid);
       renderBankList();
     },
+    'toggle-wrong-answer': function (el) {
+      const qid = el.dataset.id;
+      if (S.wrongExpanded.has(qid)) S.wrongExpanded.delete(qid); else S.wrongExpanded.add(qid);
+      render();
+    },
     'bank-more': function () { S.bankLimit += 60; renderBankList(); },
     'bank-showall': function () { S.bankShowAll = !S.bankShowAll; render(); },
     'result-redo-wrong': function () {
@@ -3830,14 +3955,29 @@
       } catch (err) { toast('撤销失败：' + syncErrorText(err)); }
     },
     'sync-connect': function () { connectSync(); },
+    'set-sync-interval': function (el) {
+      const v = parseInt(el.dataset.val, 10);
+      if (SYNC_INTERVALS.indexOf(v) < 0) return;
+      S.settings.syncIntervalMin = v;
+      saveLS(LS.settings, S.settings);
+      if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+      syncPendingPush = false;
+      syncUiMsg = ''; // 清掉临时状态消息，让状态栏立即反映新间隔
+      if (v > 0) scheduleSyncPush();
+      startSyncTicker();
+      render();
+      updateSyncStatusDom();
+      toast(v === 0 ? '已关闭自动同步，可用「立即同步」手动上传' : ('自动同步间隔已设为 ' + v + ' 分钟'));
+    },
     'sync-now': function () { syncSmart(true); },
     'sync-push': function () { pushSyncForce(); },
     'sync-pull': function () { pullSyncForce(); },
     'sync-disconnect': function () {
       if (!confirm('断开云同步？只清除本机保存的 token 和 Gist 连接，不会删除云端 Gist，也不影响本机数据。')) return;
       if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
-      syncCfg = { enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0 };
-      syncConflictPending = false; syncUiMsg = ''; syncPendingRemote = null;
+      syncCfg = { enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0, lastPullAt: 0 };
+      syncConflictPending = false; syncUiMsg = ''; syncPendingRemote = null; syncPendingPush = false;
+      startSyncTicker();
       saveSyncCfg(); render(); toast('已断开云同步');
     },
     'sync-take-local': function () {
@@ -3970,6 +4110,7 @@
     if (t.name === 'ai-scope') { aiModalMode = t.value; aiModalQid = null; renderAiModal(); return; }
     if (t.id === 'bank-cat') { S.bankFilter.cat = t.value; S.bankLimit = 60; renderBankList(); return; }
     if (t.id === 'bank-type') { S.bankFilter.type = t.value; S.bankLimit = 60; renderBankList(); return; }
+    if (t.id === 'bank-diff') { S.bankFilter.diff = t.value; S.bankLimit = 60; renderBankList(); return; }
     if (t.id === 'bank-mark') { S.bankFilter.mark = t.value; S.bankLimit = 60; renderBankList(); return; }
     if (t.id === 'file-import') { handleImportFiles(t.files); t.value = ''; return; }
   });
@@ -3987,6 +4128,8 @@
   });
 
   let touchSwipe = null;
+  const EDGE_WIDTH = 24;   // 抽屉手势触发区宽度（像素）
+  const EDGE_TRIGGER = 48; // 判定为右滑的位移（像素）
   function quizSwipeAllowed(e) {
     if (S.view !== 'quiz' || !S.quiz || S.quiz.manualPaused || modalOpen() || bankMenuOpen()) return false;
     const t = e.target && e.target.closest ? e.target : null;
@@ -3996,6 +4139,8 @@
   document.addEventListener('touchstart', function (e) {
     if (!quizSwipeAllowed(e) || !e.touches || e.touches.length !== 1) { touchSwipe = null; return; }
     const t = e.touches[0];
+    // 手机端最左侧 24px 留给「右滑拉出侧边栏」，避免与切题手势冲突
+    if (isMobileLayout() && t.clientX <= EDGE_WIDTH) { touchSwipe = null; return; }
     touchSwipe = { x: t.clientX, y: t.clientY, axis: null };
   }, { passive: true });
   document.addEventListener('touchmove', function (e) {
@@ -4016,7 +4161,30 @@
       else nextQuestion();
     } else { prevQuestion(); }
   }, { passive: true });
-  document.addEventListener('touchcancel', function () { touchSwipe = null; });
+  document.addEventListener('touchcancel', function () { touchSwipe = null; edgeSwipe = null; });
+
+  // 移动端：从屏幕左边缘向右滑出侧边栏（抽屉）
+  let edgeSwipe = null;
+  document.addEventListener('touchstart', function (e) {
+    if (!isMobileLayout() || mobileSidebarOpen() || modalOpen()) { edgeSwipe = null; return; }
+    if (!e.touches || e.touches.length !== 1) { edgeSwipe = null; return; }
+    const t = e.touches[0];
+    edgeSwipe = (t.clientX <= EDGE_WIDTH) ? { x: t.clientX, y: t.clientY, active: true } : null;
+  }, { passive: true });
+  document.addEventListener('touchmove', function (e) {
+    if (!edgeSwipe || !edgeSwipe.active || !e.touches || !e.touches.length) return;
+    const t = e.touches[0], dx = t.clientX - edgeSwipe.x, dy = t.clientY - edgeSwipe.y;
+    if (Math.abs(dy) > Math.abs(dx)) { edgeSwipe = null; return; }
+    if (dx > 8 && e.cancelable) e.preventDefault();
+  }, { passive: false });
+  document.addEventListener('touchend', function (e) {
+    if (!edgeSwipe) return;
+    const st = edgeSwipe; edgeSwipe = null;
+    if (!st.active || !e.changedTouches || !e.changedTouches.length) return;
+    const t = e.changedTouches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
+    if (dx < EDGE_TRIGGER || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+    setMobileSidebar(true);
+  }, { passive: true });
 
   function handleQuizKey(e) {
     const quiz = S.quiz; if (!quiz || quiz.manualPaused) return;
@@ -4092,6 +4260,8 @@
     const label = document.getElementById('fs-label'); if (label) label.textContent = on ? '退出全屏' : '全屏';
     const btn = document.getElementById('fs-btn');
     if (btn) { btn.title = on ? '退出全屏' : '全屏'; btn.setAttribute('aria-label', on ? '退出全屏' : '全屏'); }
+    const mBtn = document.getElementById('mobile-fs-btn');
+    if (mBtn) { mBtn.title = on ? '退出全屏' : '全屏'; mBtn.setAttribute('aria-label', on ? '退出全屏' : '全屏'); }
   }
 
   // 背景音乐：assets/bgm.mp3 循环播放，受侧边栏「BGM」开关与音量滑块控制。
@@ -4165,8 +4335,9 @@
 
   function boot() {
     const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false }, loadLS(LS.settings, {}));
+    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false, diffFilter: '', syncIntervalMin: 10 }, loadLS(LS.settings, {}));
     if (['random', 'seq'].indexOf(S.settings.randomKind) < 0) S.settings.randomKind = 'random';
+    if (SYNC_INTERVALS.indexOf(Number(S.settings.syncIntervalMin)) < 0) S.settings.syncIntervalMin = 10;
     if (['10', '20', '30', '50', '100', 'all'].indexOf(S.settings.randomCount) < 0) S.settings.randomCount = '20';
     S.settings.examMix = !!S.settings.examMix;
     S.settings.skipDone = !!S.settings.skipDone;
@@ -4178,12 +4349,13 @@
     S.sessions = sanitizeSessions(loadLS(LS.sessions, [])) || [];
     S.userBanks = sanitizeUserBanks(loadLS(LS.banks, [])) || [];
     S.builtinBanks = Array.isArray(BUILTIN_BANKS) ? BUILTIN_BANKS : [];
-    syncCfg = Object.assign({ enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0 }, loadLS(LS.sync, {}));
+    syncCfg = Object.assign({ enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0, lastPullAt: 0 }, loadLS(LS.sync, {}));
     if (!Array.isArray(S.sessions)) S.sessions = [];
     if (!isPlainObject(S.settings)) S.settings = {};
     migrateMarks();
     if (['skip', 'done'].indexOf(S.bankFilter.mark) >= 0) S.bankFilter.mark = 'mastered';
     if (S.bankFilter.mark && ['wrong', 'unseen', 'mastered', 'star', 'unsure'].indexOf(S.bankFilter.mark) < 0) S.bankFilter.mark = '';
+    if (S.bankFilter.diff && ['难', '中', '易'].indexOf(S.bankFilter.diff) < 0) S.bankFilter.diff = '';
     rebuildBanks();
     const savedQuiz = loadLS(LS.quiz, null);
     if (savedQuiz && Array.isArray(savedQuiz.items) && savedQuiz.items.length) {
@@ -4202,7 +4374,10 @@
     initModalA11y();
     render();
     applyBgm();
-    if (syncIsEnabled()) setTimeout(function () { syncSmart(false); }, 1200);
+  // 每次打开应用自动同步一次（拉取云端进度 / 上传待同步改动），随后按设定间隔定时同步
+    if (syncIsEnabled()) {
+      setTimeout(function () { syncSmart(false); startSyncTicker(); }, 1200);
+    }
     window.addEventListener('resize', function () { if (!isMobileLayout() && mobileSidebarOpen()) setMobileSidebar(false); applySidebar(); });
     if (window.matchMedia) {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');

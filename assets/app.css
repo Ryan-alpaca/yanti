@@ -566,14 +566,23 @@ body:has(.modal-mask) { overflow: hidden; }
   .mobile-brand-btn:active { background: var(--surface-2); }
   .mobile-brand-btn .brand-mark { width: 32px; height: 32px; font-size: 16px; border-radius: 9px; }
   .mobile-brand-btn svg { width: 18px; height: 18px; stroke: var(--muted); fill: none; stroke-width: 2; stroke-linecap: round; }
+  .mobile-bar-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
   .mobile-start-btn {
-    width: 36px; height: 36px; border-radius: 11px; border: 1px solid var(--line);
-    background: var(--surface-2); color: var(--accent); display: grid; place-items: center;
-    padding: 0; cursor: pointer; transition: background .15s, border-color .15s, transform .12s;
+    width: 36px; height: 36px; border-radius: 11px; border: 0;
+    background: transparent; color: var(--accent); display: grid; place-items: center;
+    padding: 0; cursor: pointer; transition: color .15s, transform .12s;
   }
-  .mobile-start-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .mobile-start-btn:hover { color: var(--accent); }
   .mobile-start-btn:active { transform: scale(.94); }
   .mobile-start-btn svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .mobile-fs-btn {
+    width: 36px; height: 36px; border-radius: 11px; border: 0;
+    background: transparent; color: var(--muted); display: grid; place-items: center;
+    padding: 0; cursor: pointer; transition: color .15s, transform .12s;
+  }
+  .mobile-fs-btn:hover { color: var(--accent); }
+  .mobile-fs-btn:active { transform: scale(.94); }
+  .mobile-fs-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
   .mobile-side-backdrop {
     position: fixed; inset: 0; z-index: 55; background: rgba(15, 20, 26, .48);
     display: none; backdrop-filter: blur(1px);
@@ -786,7 +795,17 @@ html[data-fx="off"] .side-resizer, html[data-fx="off"] #sidebar-fab { transition
 .mode-tile .mode-cta { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; color: var(--tile); }
 .mode-tile .mode-cta svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s ease; }
 .mode-tile:hover .mode-cta svg { transform: translateX(4px); }
-@media (max-width: 720px) { .start-modes { grid-template-columns: 1fr; } }
+@media (max-width: 720px) {
+  /* 移动端两个模式仍左右并排：缩小内边距与字号，保证两个方块在一屏内 */
+  .start-modes { gap: 10px; }
+  .mode-tile { padding: 14px 12px; border-radius: 12px; }
+  .mode-tile .mode-ico { width: 34px; height: 34px; border-radius: 11px; }
+  .mode-tile .mode-ico svg { width: 19px; height: 19px; }
+  .mode-tile h2 { font-size: 16px; }
+  .mode-tile p { font-size: 12px; line-height: 1.55; }
+  .mode-tile .mode-cta { font-size: 12px; }
+  .mode-tile .mode-cta svg { width: 13px; height: 13px; }
+}
 
 /* 题目设置（两种模式共用） */
 .start-settings { padding: 20px 22px; }
@@ -970,7 +989,7 @@ html[data-fx="on"] .paused-box { animation: pausedIn .32s cubic-bezier(.2,.85,.2
   .quiz-fs { padding: 6px 8px; }
   .quiz-util { padding: 6px 10px; }
   .btn.sm { min-height: 34px; padding: 6px 10px; }
-  .side-hide-btn, .mobile-brand-btn, .mobile-start-btn { min-width: 38px; min-height: 38px; }
+  .side-hide-btn, .mobile-brand-btn, .mobile-start-btn, .mobile-fs-btn { min-width: 38px; min-height: 38px; }
 }
 @media (max-width: 520px) {
   .quiz-top { gap: 8px; }
