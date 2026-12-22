@@ -449,6 +449,17 @@ textarea.input { resize: vertical; min-height: 64px; line-height: 1.6; }
 /* ---------- 分析页 ---------- */
 .analysis-grid { display: grid; grid-template-columns: 300px 1fr; gap: 16px; }
 @media (max-width: 900px) { .analysis-grid { grid-template-columns: 1fr; } }
+.analysis-stats { grid-template-columns: repeat(4, 1fr); }
+.analysis-stats.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.analysis-stats .stat { box-shadow: none; }
+@media (max-width: 900px) { .analysis-stats, .analysis-stats.cols-3 { grid-template-columns: repeat(2, 1fr); } }
+.diff-diag {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px;
+  padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2);
+  border: 1px solid var(--line-2); border-left: 3px solid var(--info); font-size: 13px; color: var(--ink-2);
+}
+.diff-diag span { flex: 1; min-width: 200px; }
+.diff-diag.is-weak { border-left-color: var(--amber); }
 .donut-wrap { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
 .donut-legend { display: flex; flex-direction: column; gap: 7px; font-size: 13px; flex: 1; min-width: 130px; }
 .donut-legend .dl { display: flex; align-items: center; gap: 7px; }
@@ -460,6 +471,10 @@ table.tbl th { text-align: left; font-weight: 600; color: var(--muted); font-siz
 table.tbl td { padding: 8px 8px; border-bottom: 1px solid var(--line-2); vertical-align: middle; }
 table.tbl tr:last-child td { border-bottom: 0; }
 table.tbl td.num, table.tbl th.num { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  table.tbl th, table.tbl td { padding: 7px 5px; font-size: 12.5px; }
+  table.tbl .bar-col { display: none; }
+}
 .mini-bar { height: 7px; border-radius: 99px; background: var(--line-2); overflow: hidden; min-width: 70px; }
 .mini-bar span { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
 .mini-bar.ok span { background: var(--ok); }

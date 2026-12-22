@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.17.0';
+  const APP_VERSION = '0.18.0';
   const LS = {
     banks: 'mtq.banks.v1',
     progress: 'mtq.progress.v1',
@@ -17,6 +17,8 @@
   };
   const TYPE_LABEL = { single: '单选题', multiple: '多选题', judgment: '判断题', fill: '填空题' };
   const TYPE_ORDER = ['single', 'multiple', 'judgment', 'fill'];
+  const DIFF_ORDER = ['难', '中', '易', '未标注'];
+  const DIFF_WORD = { '难': '难题', '中': '中等题', '易': '容易题' };
   const ERROR_TAGS = ['概念不清', '记忆混淆', '审题失误', '漏选/多选', '粗心', '蒙的'];
   const LETTERS = 'ABCDEFGH';
 
@@ -211,7 +213,7 @@
       ] },
       { min: 0.8, tone: 'good', items: [
         ['表现很棒，继续保持！', '大部分题目都答对了，错题再巩固一下就更好。'],
-        ['相当不错，离满分不远了！', '把错题和半对题重做一遍，正确率还能再上一个台阶。']
+        ['相当不错，离满分不远了！', '把错题重做一遍，正确率还能再上一个台阶。']
       ] },
       { min: 0.6, tone: 'mid', items: [
         ['不错，已经在稳步提升', '把错题重做一遍，弄懂每个错因，下次会更稳。'],
@@ -550,7 +552,8 @@
     return false;
   }
 
-  // 计分：单选/判断/填空 对 1 错 0；多选全对 1、少选（无错选且少选）0.5、选错或未选 0
+  // 计分：单选/判断/填空 对 1 错 0；多选只有全对得 1 分，错选、漏选、未选一律 0 分
+  // （按任课老师口径：多选题错选漏选都是 0 分，不设半对）
   function gradeAnswer(q, chosen) {
     if (chosen === null || chosen === undefined) return { score: 0, correct: false, partial: false };
     if (q.type === 'multiple') {
@@ -559,10 +562,7 @@
       arr = Array.from(new Set(arr.map(function (x) { return String(x).toUpperCase(); }))).sort();
       const picked = arr.join('');
       if (!picked) return { score: 0, correct: false, partial: false };
-      if (picked === ans) return { score: 1, correct: true, partial: false };
-      const noWrong = arr.every(function (l) { return ans.indexOf(l) >= 0; });
-      if (noWrong && picked.length < ans.length) return { score: 0.5, correct: false, partial: true };
-      return { score: 0, correct: false, partial: false };
+      return picked === ans ? { score: 1, correct: true, partial: false } : { score: 0, correct: false, partial: false };
     }
     const ok = isCorrect(q, chosen);
     return { score: ok ? 1 : 0, correct: ok, partial: false };
@@ -660,28 +660,32 @@
 
   function bankStats(bank) {
     const all = bank.questions;
-    const byCat = new Map(), byType = new Map();
+    const byCat = new Map(), byType = new Map(), byDiff = new Map();
     let doneCount = 0, autoMastered = 0, attempted = 0, pendingWrong = 0, consolidate = 0, unseen = 0, attempts = 0, correct = 0, timeMs = 0;
 
     all.forEach(function (q) {
       const p = pget(q.qid);
       const cat = q.category || '未分类';
+      const diff = (q.difficulty === '难' || q.difficulty === '中' || q.difficulty === '易') ? q.difficulty : '未标注';
       if (!byCat.has(cat)) byCat.set(cat, { name: cat, total: 0, attempted: 0, attempts: 0, correct: 0, wrongCount: 0, mastered: 0, unseen: 0 });
       if (!byType.has(q.type)) byType.set(q.type, { type: q.type, total: 0, attempted: 0, attempts: 0, correct: 0, wrongCount: 0, mastered: 0, unseen: 0 });
-      const c = byCat.get(cat), t = byType.get(q.type);
-      c.total++; t.total++;
+      if (!byDiff.has(diff)) byDiff.set(diff, { diff: diff, total: 0, attempted: 0, attempts: 0, correct: 0, wrongCount: 0, mastered: 0, unseen: 0 });
+      const c = byCat.get(cat), t = byType.get(q.type), d = byDiff.get(diff);
+      c.total++; t.total++; d.total++;
 
       const hadAttempts = !!(p && p.attempts);
       if (p && typeof p.timeMs === 'number') timeMs += p.timeMs;
       if (hadAttempts) {
         attempted++;
         attempts += p.attempts; correct += p.correct;
-        c.attempted++; t.attempted++; c.attempts += p.attempts; t.attempts += p.attempts; c.correct += p.correct; t.correct += p.correct;
+        c.attempted++; t.attempted++; d.attempted++;
+        c.attempts += p.attempts; t.attempts += p.attempts; d.attempts += p.attempts;
+        c.correct += p.correct; t.correct += p.correct; d.correct += p.correct;
       }
-      if (isDone(q.qid)) { doneCount++; c.mastered++; t.mastered++; return; }
-      if (hadAttempts && p.last === 'correct' && p.streak >= 2) { autoMastered++; c.mastered++; t.mastered++; return; }
-      if (!hadAttempts) { unseen++; c.unseen++; t.unseen++; return; }
-      if (p.last === 'wrong') { pendingWrong++; c.wrongCount++; t.wrongCount++; }
+      if (isDone(q.qid)) { doneCount++; c.mastered++; t.mastered++; d.mastered++; return; }
+      if (hadAttempts && p.last === 'correct' && p.streak >= 2) { autoMastered++; c.mastered++; t.mastered++; d.mastered++; return; }
+      if (!hadAttempts) { unseen++; c.unseen++; t.unseen++; d.unseen++; return; }
+      if (p.last === 'wrong') { pendingWrong++; c.wrongCount++; t.wrongCount++; d.wrongCount++; }
       else consolidate++;
     });
 
@@ -692,7 +696,8 @@
       attempts: attempts, correct: correct, timeMs: timeMs,
       accuracy: attempts ? correct / attempts : null,
       byCat: Array.from(byCat.values()),
-      byType: Array.from(byType.values())
+      byType: Array.from(byType.values()),
+      byDiff: Array.from(byDiff.values())
     };
   }
 
@@ -715,6 +720,15 @@
   function accOf(x) { return x.attempts ? x.correct / x.attempts : 0; }
   function gradeCls(a) { return a >= 0.8 ? 'ok' : (a >= 0.6 ? 'mid' : 'bad'); }
   function accCls(a) { return a >= 0.8 ? 'acc-good' : (a >= 0.6 ? 'acc-mid' : 'acc-bad'); }
+  function bankHasDiff(bank) { return !!(bank && bank.questions.some(function (q) { return q.difficulty === '难' || q.difficulty === '中' || q.difficulty === '易'; })); }
+  function diffRowList(st) {
+    return st.byDiff.slice().sort(function (a, b) { return DIFF_ORDER.indexOf(a.diff) - DIFF_ORDER.indexOf(b.diff); });
+  }
+  // 难度短板：只看有难度标签、已作答 >= 3 次且正确率 < 70% 的档位，取正确率最低的一档
+  function weakDiffOf(st) {
+    return st.byDiff.filter(function (d) { return d.diff !== '未标注' && d.attempts >= 3 && accOf(d) < 0.7; })
+      .sort(function (a, b) { return accOf(a) - accOf(b) || a.attempts - b.attempts; })[0] || null;
+  }
 
   function recommendations(bank, st) {
     const recs = [];
@@ -742,6 +756,16 @@
         btn: { label: '练习本章', act: 'act', action: 'cat', arg: c.name }
       });
     });
+    const weakDiff = weakDiffOf(st);
+    if (weakDiff) {
+      const word = DIFF_WORD[weakDiff.diff] || weakDiff.diff;
+      recs.push({
+        level: accOf(weakDiff) < 0.6 ? 'high' : 'mid',
+        title: '难度短板：' + word,
+        text: '正确率 ' + pct(accOf(weakDiff)) + '（' + weakDiff.correct + '/' + weakDiff.attempts + '），共 ' + weakDiff.total + ' 题' + (weakDiff.unseen > 0 ? '，' + weakDiff.unseen + ' 题没做过' : '') + '。',
+        btn: { label: '只练' + word, act: 'act', action: 'diff', arg: weakDiff.diff }
+      });
+    }
     if (st.unseen > 0) {
       recs.push({
         level: 'mid', title: '还有 ' + st.unseen + ' 题没做过',
@@ -995,6 +1019,13 @@
     if (!list.length) { toast('没有这种题型的题'); return; }
     startQuiz({ mode: 'practice', title: TYPE_LABEL[type] + '专项练习（' + list.length + ' 题）', qids: list.map(function (q) { return q.qid; }) });
   }
+  function startDiffQuiz(diff) {
+    const bank = currentBank(); if (!bank) return;
+    if (['难', '中', '易'].indexOf(diff) < 0) return;
+    const list = eligibleQuestions(bank).filter(function (q) { return q.difficulty === diff; });
+    if (!list.length) { toast('没有难度「' + diff + '」的可练习题目'); return; }
+    startQuiz({ mode: 'practice', title: (DIFF_WORD[diff] || diff) + '专项练习（' + list.length + ' 题）', qids: list.map(function (q) { return q.qid; }) });
+  }
   function runAction(action, arg) {
     if (action === 'seq') startSequential();
     else if (action === 'wrong') startWrongQuiz();
@@ -1003,6 +1034,7 @@
     else if (action === 'unsure') startMarkedQuiz('unsure');
     else if (action === 'cat') startSequential(arg);
     else if (action === 'type') startTypeQuiz(arg);
+    else if (action === 'diff') startDiffQuiz(arg);
     else if (action === 'start-quick') startFromSettings('practice');
   }
 
@@ -1193,12 +1225,13 @@
     // 模拟模式未作答按错误计分，仍进入正确率分母；练习模式里只有已作答题进入 detail
     const graded = detail.filter(function (d) { return d.correct !== null; });
     const correct = detail.filter(function (d) { return d.correct === true; }).length;
-    const partial = detail.filter(function (d) { return d.correct === false && d.partial; }).length;
+    // 多选错选/漏选均按答错计（0 分），不再有半对档；partial 字段保留为 0 仅为兼容旧记录结构
+    const partial = 0;
     // 未作答单独统计（模拟模式仍按 0 分计错并进入错题本，但不再混进“答错”）
-    const wrong = detail.filter(function (d) { return !isBlankDetail(d) && d.correct === false && !d.partial; }).length;
+    const wrong = detail.filter(function (d) { return !isBlankDetail(d) && d.correct === false; }).length;
     const blank = detail.filter(isBlankDetail).length;
     const unanswered = blank;
-    const earned = correct + partial * 0.5;
+    const earned = correct;
     const bank = S.banks.find(function (b) { return b.id === quiz.bankId; });
     const session = {
       id: quiz.id, bankId: quiz.bankId, bankName: bank ? bank.name : '',
@@ -1326,9 +1359,8 @@
 
   function feedbackHTML(q, item) {
     const ok = !!item.correct;
-    const partial = !ok && !!item.partial;
     let html = '<div class="feedback fb-in">';
-    html += '<div class="fb-banner fb-in ' + (ok ? 'ok' : (partial ? 'warn' : 'bad')) + '">' + (ok ? '回答正确' : (partial ? '部分正确（多选少选，得 0.5 分）' : '回答错误')) + '</div>';
+    html += '<div class="fb-banner fb-in ' + (ok ? 'ok' : 'bad') + '">' + (ok ? '回答正确' : '回答错误') + '</div>';
     // 答对时选项已标绿（或填空答案唯一），不再重复列“你的答案 / 正确答案”
     if (!ok) {
       html += '<div class="fb-answers"><span>你的答案：<span class="ans-bad">' + esc(chosenTextDisplay(q, item.chosen, item)) + '</span></span>'
@@ -1448,7 +1480,7 @@
       if (i === quiz.index) cls.push('cur');
       if (quiz.exam) { if (isAnswered(it)) cls.push('filled'); }
       else {
-        if (it.submitted) cls.push(it.correct ? 'ok' : (it.partial ? 'warn' : 'bad'));
+        if (it.submitted) cls.push(it.correct ? 'ok' : 'bad');
         else if (quiz.sequential) {
           const p = pget(it.qid);
           if (p && p.attempts) cls.push(p.last === 'wrong' ? 'hist-bad' : 'hist-ok');
@@ -1458,7 +1490,7 @@
     }).join('');
     const legend = quiz.exam
       ? '<span><i style="background:var(--accent-soft);border:1px solid var(--accent)"></i>已作答</span><span>交卷后统一判分</span>'
-      : '<span><i style="background:var(--ok-soft);border:1px solid var(--ok)"></i>答对</span><span><i style="background:var(--amber-soft);border:1px solid var(--amber)"></i>半对（少选）</span><span><i style="background:var(--bad-soft);border:1px solid var(--bad)"></i>答错</span>'
+      : '<span><i style="background:var(--ok-soft);border:1px solid var(--ok)"></i>答对</span><span><i style="background:var(--bad-soft);border:1px solid var(--bad)"></i>答错（含多选错选/漏选）</span>'
         + (quiz.sequential ? '<span><i style="background:var(--ok-soft);border:1px dashed var(--ok)"></i>之前答对</span><span><i style="background:var(--bad-soft);border:1px dashed var(--bad)"></i>之前答错</span>' : '')
         + '<span><i style="box-shadow:0 0 0 2px var(--accent) inset;background:var(--surface-2)"></i>当前</span>';
     return '<div class="sheet-grid">' + cells + '</div><div class="sheet-legend">' + legend + '</div>';
@@ -1505,12 +1537,11 @@
   function reviewCardHTML(q, d, idx) {
     if (!q) return '<div class="review-card"><span class="muted">题目已不在当前题库中（可能题库被替换）</span></div>';
     const blank = isBlankDetail(d);
-    const partial = !blank && d.correct === false && !!d.partial;
     const status = d.correct === true ? 'right' : (blank ? 'blank' : 'wrong');
     let html = '<div class="review-card ' + status + '">';
     const badge = d.correct === true
       ? '<span class="pill ok">答对</span>'
-      : (blank ? '<span class="pill">未作答</span>' : (partial ? '<span class="pill amber">半对（少选）</span>' : '<span class="pill bad">答错</span>'));
+      : (blank ? '<span class="pill">未作答</span>' : '<span class="pill bad">答错</span>');
     html += '<div class="q-meta"><span class="q-no">#' + (idx + 1) + '</span>' + typePill(q.type) + catPill(q.category) + diffPill(q)
       + badge
       + (d.errorTag ? '<span class="pill amber">错因：' + esc(d.errorTag) + '</span>' : '')
@@ -1691,7 +1722,7 @@
       + themeRow()
       + volRow('sfx', '音效音量', Math.round((S.settings.sfxVol === undefined ? 1 : S.settings.sfxVol) * 100))
       + volRow('bgm', 'BGM 音量', Math.round((S.settings.bgmVol === undefined ? 0.6 : S.settings.bgmVol) * 100))
-      + '<div class="ver">v' + APP_VERSION + ' · 本地离线</div>'
+      + '<div class="ver">v' + APP_VERSION + ' · 离线可用</div>'
       + '</div>';
     sb.innerHTML = html;
     sb.scrollTop = prevScroll;
@@ -1929,20 +1960,19 @@
     }
     const detail = Array.isArray(r.detail) ? r.detail : [];
     const acc = clamp01(r.accuracy);
-    const partialN = r.partial || 0;
     const rightN = detail.filter(function (d) { return d.correct === true; }).length;
-    const wrongN = detail.filter(function (d) { return !isBlankDetail(d) && d.correct === false && !d.partial; }).length;
+    const wrongN = detail.filter(function (d) { return !isBlankDetail(d) && d.correct === false; }).length;
     const blankN = detail.filter(isBlankDetail).length;
     const wrongOnly = detail.length ? wrongN : (r.wrong || 0);
-    const redoN = wrongOnly + partialN + blankN;
+    const redoN = wrongOnly + blankN;
     const isMock = !!r.isMock;
     const earned = typeof r.earned === 'number' ? r.earned : r.correct;
     const praise = resultPraise(r);
     const parts = [
-      { label: '答对', value: r.correct, color: 'var(--ok)' }
+      { label: '答对', value: r.correct, color: 'var(--ok)' },
+      { label: '答错', value: wrongOnly, color: 'var(--bad)' },
+      { label: '未作答', value: blankN, color: 'var(--line)' }
     ];
-    if (partialN) parts.push({ label: '半对', value: partialN, color: 'var(--amber)' });
-    parts.push({ label: '答错', value: wrongOnly, color: 'var(--bad)' }, { label: '未作答', value: blankN, color: 'var(--line)' });
     let html = '<div class="main-inner">';
     html += '<div class="page-head"><div><h1>' + esc(r.title) + ' · 结果</h1><p class="sub">' + fmtDateTime(r.finishedAt) + ' · 用时 ' + fmtDuration(r.durationMs) + ' · 共 ' + r.total + ' 题 · 已作答 ' + r.answered + ' 题</p></div>'
       + '<div class="head-actions">'
@@ -1959,12 +1989,11 @@
         ? '<div class="rn"><div class="k">得分</div><div class="v">' + fmtScore(earned) + '<small style="font-size:12px;color:var(--muted);font-weight:500"> / ' + r.total + ' 分</small></div></div>'
         : '<div class="rn"><div class="k">正确率</div><div class="v">' + pct(acc) + '</div></div>')
       + '<div class="rn ok"><div class="k">答对</div><div class="v">' + r.correct + '</div></div>'
-      + (partialN ? '<div class="rn"><div class="k">半对（少选）</div><div class="v" style="color:var(--amber)">' + partialN + '</div></div>' : '')
       + '<div class="rn bad"><div class="k">答错</div><div class="v">' + wrongOnly + '</div></div>'
       + (blankN ? '<div class="rn"><div class="k">未作答</div><div class="v">' + blankN + '</div></div>' : '')
       + '<div class="rn"><div class="k">用时</div><div class="v">' + fmtDuration(r.durationMs) + '</div></div>'
       + '</div>'
-      + '<div class="hint-text" style="width:100%">' + (isMock ? '每题 1 分，多选少选得 0.5 分。' : '') + '答错 / 半对的题已进入错题本。' + (blankN > 0 ? (r.exam ? '未作答 ' + blankN + ' 题，按错误计入，也进入错题本。' : '未作答 ' + blankN + ' 题，不计入对错。') : '') + '</div>'
+      + '<div class="hint-text" style="width:100%">' + (isMock ? '每题 1 分，多选只有全对得分，错选、漏选均为 0 分。' : '') + '答错的题已进入错题本。' + (blankN > 0 ? (r.exam ? '未作答 ' + blankN + ' 题，按错误计入，也进入错题本。' : '未作答 ' + blankN + ' 题，不计入对错。') : '') + '</div>'
       + '</div>';
     // 逐题回顾：按结果筛选 + 分批展示，避免几百题一次塞进页面
     const filter = S.resultFilter || 'wrong';
@@ -2106,6 +2135,9 @@
     const bank = currentBank();
     if (!bank) return viewEmpty();
     const st = bankStats(bank);
+    const hasDiff = bankHasDiff(bank);
+    const diffRows = hasDiff ? diffRowList(st) : [];
+    const hardRow = st.byDiff.find(function (d) { return d.diff === '难'; });
     const maxTag = (function () { const t = Object.values(aggregateErrorTags(bank)); return t.length ? Math.max.apply(null, t) : 1; })();
     const parts = [
       { label: '已掌握 / 不用写', value: st.mastered, color: 'var(--ok)' },
@@ -2128,10 +2160,11 @@
       + '<div class="donut-legend">' + parts.map(function (p) { return '<div class="dl"><i style="background:' + p.color + '"></i>' + p.label + '<span class="n">' + p.value + ' 题</span></div>'; }).join('') + '</div></div>'
       + '<p class="hint-text" style="margin:12px 0 0">已练 ' + st.attempted + ' 题 · 累计作答 ' + st.attempts + ' 次</p></div>';
 
-    html += '<div class="card"><h3 class="card-title">整体指标</h3><div class="stat-row" style="grid-template-columns:repeat(3,1fr);box-shadow:none">'
-      + '<div class="stat" style="box-shadow:none"><div class="k">正确率（按作答次数）</div><div class="v">' + (st.accuracy === null ? '—' : pct(st.accuracy)) + '</div><div class="d">' + st.correct + ' / ' + st.attempts + '</div></div>'
-      + '<div class="stat" style="box-shadow:none"><div class="k">题目掌握率</div><div class="v">' + pct(st.totalAll ? st.mastered / st.totalAll : 0) + '</div><div class="d">已掌握 ' + st.mastered + ' / ' + st.totalAll + '</div></div>'
-      + '<div class="stat" style="box-shadow:none"><div class="k">累计用时</div><div class="v" style="font-size:22px">' + fmtDuration(st.timeMs) + '</div><div class="d">平均每题 ' + (st.attempts ? fmtDuration(st.timeMs / st.attempts) : '—') + '</div></div>'
+    html += '<div class="card"><h3 class="card-title">整体指标</h3><div class="stat-row analysis-stats' + (hasDiff ? '' : ' cols-3') + '">'
+      + '<div class="stat"><div class="k">作答正确率</div><div class="v">' + (st.accuracy === null ? '—' : pct(st.accuracy)) + '</div><div class="d">按作答次数 · ' + st.correct + ' / ' + st.attempts + '</div></div>'
+      + '<div class="stat"><div class="k">题目掌握率</div><div class="v">' + pct(st.totalAll ? st.mastered / st.totalAll : 0) + '</div><div class="d">已掌握 ' + st.mastered + ' / ' + st.totalAll + '</div></div>'
+      + '<div class="stat"><div class="k">累计用时</div><div class="v" style="font-size:22px">' + fmtDuration(st.timeMs) + '</div><div class="d">平均每题 ' + (st.attempts ? fmtDuration(st.timeMs / st.attempts) : '—') + '</div></div>'
+      + (hasDiff ? '<div class="stat' + (hardRow && hardRow.attempts && accOf(hardRow) < 0.6 ? ' bad' : '') + '"><div class="k">难题正确率</div><div class="v">' + (hardRow && hardRow.attempts ? pct(accOf(hardRow)) : '—') + '</div><div class="d">' + (hardRow && hardRow.attempts ? ('对 ' + hardRow.correct + ' / 作答 ' + hardRow.attempts) : ('还没做过 · 共 ' + (hardRow ? hardRow.total : 0) + ' 题')) + '</div></div>' : '')
       + '</div></div></div>';
 
     // 题型
@@ -2155,6 +2188,42 @@
     });
     html += '</div></div>';
 
+    // 难度掌握（题库没有难度标签时整块不显示）
+    if (hasDiff) {
+      const weak = weakDiffOf(st);
+      const qualified = diffRows.filter(function (d) { return d.diff !== '未标注' && d.attempts >= 3; });
+      const tried = diffRows.filter(function (d) { return d.diff !== '未标注' && d.attempts > 0; });
+      let diag, diagCls = '', diagBtn = '';
+      if (!tried.length) {
+        diag = '还没有做过带难度标签的题。先做几题，这里会指出你的难度短板。';
+      } else if (weak) {
+        const word = DIFF_WORD[weak.diff] || weak.diff;
+        diagCls = ' is-weak';
+        diag = '难度短板：' + word + '，正确率 ' + pct(accOf(weak)) + '（' + weak.correct + '/' + weak.attempts + '），建议优先练' + word + '。';
+        diagBtn = '<button class="btn sm" data-act="act" data-action="diff" data-arg="' + weak.diff + '">只练' + word + '</button>';
+      } else if (!qualified.length) {
+        diag = '样本还少：每个难度至少做 3 题后，这里会指出你的难度短板。';
+      } else {
+        const lowest = qualified.slice().sort(function (a, b) { return accOf(a) - accOf(b); })[0];
+        diag = '作答满 3 次的难度正确率都在 70% 以上，目前最低的是' + (DIFF_WORD[lowest.diff] || lowest.diff) + '（' + pct(accOf(lowest)) + '）。';
+      }
+      html += '<div class="section card" id="analysis-diff"><h3 class="card-title">难度掌握 <span class="hint">难 → 中 → 易 · 点「练习」只做该难度</span></h3>';
+      html += '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>难度</th><th class="num">题数</th><th class="num">已做</th><th class="num">正确率</th><th class="num">待订正</th><th class="num">已掌握</th><th class="bar-col">正确率</th><th></th></tr></thead><tbody>';
+      diffRows.forEach(function (d) {
+        const a = accOf(d);
+        const unlabeled = d.diff === '未标注';
+        html += '<tr data-diff="' + esc(d.diff) + '"><td>' + (unlabeled ? '<span class="muted">未标注</span>' : diffPill({ difficulty: d.diff })) + '</td>'
+          + '<td class="num">' + d.total + '</td><td class="num">' + d.attempted + '</td>'
+          + '<td class="num">' + (d.attempts ? '<span class="' + accCls(a) + '">' + pct(a) + '</span><br><span class="muted" style="font-size:11.5px">' + d.correct + '/' + d.attempts + '</span>' : '—') + '</td>'
+          + '<td class="num">' + (d.wrongCount || '—') + '</td><td class="num">' + d.mastered + '</td>'
+          + '<td class="bar-col" style="width:110px"><div class="mini-bar ' + (d.attempts ? gradeCls(a) : '') + '"><span style="width:' + (d.attempts ? Math.round(a * 100) : 0) + '%"></span></div></td>'
+          + '<td>' + (unlabeled ? '' : '<button class="btn sm" data-act="act" data-action="diff" data-arg="' + d.diff + '">练习</button>') + '</td></tr>';
+      });
+      html += '</tbody></table></div>';
+      html += '<div class="diff-diag' + diagCls + '"><span>' + esc(diag) + '</span>' + diagBtn + '</div>';
+      html += '</div>';
+    }
+
     // 章节掌握（题库本身没有章节信息时整块不显示）
     if (bankHasCats(bank)) {
       html += '<div class="section card"><h3 class="card-title">章节掌握 <span class="hint">按正确率从低到高</span></h3>';
@@ -2162,13 +2231,13 @@
         const aa = a.attempts ? accOf(a) : 2, bb = b.attempts ? accOf(b) : 2;
         return aa - bb || a.name.localeCompare(b.name, 'zh');
       });
-      html += '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>章节</th><th class="num">题数</th><th class="num">已做</th><th class="num">正确率</th><th class="num">待订正</th><th class="num">已掌握</th><th>正确率</th><th></th></tr></thead><tbody>';
+      html += '<div style="overflow-x:auto"><table class="tbl"><thead><tr><th>章节</th><th class="num">题数</th><th class="num">已做</th><th class="num">正确率</th><th class="num">待订正</th><th class="num">已掌握</th><th class="bar-col">正确率</th><th></th></tr></thead><tbody>';
       cats.forEach(function (c) {
         const a = accOf(c);
         html += '<tr><td><b>' + esc(c.name) + '</b></td><td class="num">' + c.total + '</td><td class="num">' + c.attempted + '</td>'
           + '<td class="num">' + (c.attempts ? '<span class="' + accCls(a) + '">' + pct(a) + '</span><br><span class="muted" style="font-size:11.5px">' + c.correct + '/' + c.attempts + '</span>' : '—') + '</td>'
           + '<td class="num">' + (c.wrongCount || '—') + '</td><td class="num">' + c.mastered + '</td>'
-          + '<td style="width:110px"><div class="mini-bar ' + (c.attempts ? accCls(a) : '') + '"><span style="width:' + (c.attempts ? Math.round(a * 100) : 0) + '%"></span></div></td>'
+          + '<td class="bar-col" style="width:110px"><div class="mini-bar ' + (c.attempts ? gradeCls(a) : '') + '"><span style="width:' + (c.attempts ? Math.round(a * 100) : 0) + '%"></span></div></td>'
           + '<td><button class="btn sm" data-act="act" data-action="cat" data-arg="' + esc(c.name) + '">练习</button></td></tr>';
       });
       html += '</tbody></table></div></div>';
@@ -2181,7 +2250,7 @@
     html += '<div class="section card"><h3 class="card-title">高频错题 Top ' + topWrong.length + '</h3>';
     if (!topWrong.length) html += '<p class="hint-text" style="margin:0">暂无错题。</p>';
     topWrong.forEach(function (x) {
-      html += '<div class="top-wrong-item"><span class="wrong-count">错 ' + x.p.wrong + ' 次</span><div class="tw-stem">' + renderStem(x.q.stem) + '</div>'
+      html += '<div class="top-wrong-item"><span class="wrong-count">错 ' + x.p.wrong + ' 次</span>' + diffPill(x.q) + '<div class="tw-stem">' + renderStem(x.q.stem) + '</div>'
         + '<button class="btn sm" data-act="redo-one" data-id="' + x.q.qid + '">重做</button></div>';
     });
     html += '</div>';
@@ -2359,7 +2428,7 @@
         if (!list.length) return '';
         let out = '<div class="hint-text" style="margin:6px 0 2px;font-weight:600">' + esc(title) + '</div>';
         list.slice(0, 20).forEach(function (s) {
-          out += '<div class="session-row"><div style="flex:1;min-width:0"><div class="s-title">' + esc(s.title) + '</div><div class="s-meta">' + fmtDateTime(s.finishedAt) + ' · ' + (s.isMock ? '得分 ' + fmtScore(s.earned) + '/' + s.total : '正确率 ' + pct(s.accuracy) + ' · ' + s.correct + '/' + s.total) + ((s.partial || 0) ? ' · 半对 ' + s.partial : '') + ' · 用时 ' + fmtDuration(s.durationMs) + '</div></div>'
+          out += '<div class="session-row"><div style="flex:1;min-width:0"><div class="s-title">' + esc(s.title) + '</div><div class="s-meta">' + fmtDateTime(s.finishedAt) + ' · ' + (s.isMock ? '得分 ' + fmtScore(s.earned) + '/' + s.total : '正确率 ' + pct(s.accuracy) + ' · ' + s.correct + '/' + s.total) + ' · 用时 ' + fmtDuration(s.durationMs) + '</div></div>'
             + '<span class="score-chip ' + (s.accuracy >= 0.8 ? 'good' : (s.accuracy >= 0.6 ? 'mid' : 'poor')) + '">' + (s.isMock ? fmtScore(s.earned) + '分' : pct(s.accuracy)) + '</span>'
             + '<button class="btn sm" data-act="view-session" data-id="' + esc(s.id) + '">查看解析</button>'
             + '<button class="btn sm ghost-btn session-del" data-act="del-session" data-id="' + esc(s.id) + '" title="删除这条记录" aria-label="删除这条记录">删除</button></div>';
@@ -2382,10 +2451,10 @@
   function viewAbout() {
     const feats = [
       ['练习与模拟', '练习模式每题即时判分并显示解析；模拟模式交卷后统一判分。两种模式共用题目设置：抽题方式、题量、考试题型（按 6 : 2 : 2 比例）与选项乱序。'],
-      ['题库与背题', '内置三个题库共 2948 题，可按章节、题型、状态筛选；支持「背题模式」浏览答案，也可导入自己的 .qbank.json 题库。'],
+      ['题库与背题', '内置 ' + S.builtinBanks.length + ' 个题库共 ' + S.builtinBanks.reduce(function (a, b) { return a + b.questions.length; }, 0) + ' 题，可按章节、题型、难度、状态筛选；支持「背题模式」浏览答案，也可导入自己的 .qbank.json 题库。'],
       ['错题与标注', '做错的题自动进入错题本，支持单题重做与整组重做；每题可标记已掌握 / 重点 / 存疑，记录速记口诀、补充说明与逐选项辨析。'],
       ['AI 解析', '一键复制题目与提示词，发给任意 AI 后粘贴回复自动识别保存；支持批量为每题生成简明解析、口诀和每个选项的单独辨析。'],
-      ['学习分析', '掌握分布、正确率、错因分布、章节掌握表、高频错题与成绩走势；并按学习时长、正确率与掌握度给出对应的鼓励。'],
+      ['学习分析', '掌握分布、正确率、错因分布、难度掌握表（难/中/易正确率、短板诊断，可只练某一难度）、章节掌握表、高频错题与成绩走势；并按学习时长、正确率与掌握度给出对应的鼓励。'],
       ['多端体验', '桌面端支持键盘快捷键与全屏答题，手机端支持左右滑动切题；深色模式默认跟随系统；暂停、连续答对与小测验结束都有对应的动画与鼓励。'],
       ['备份与云同步', '可导出 / 导入完整备份并支持撤销导入；连接 GitHub 私密 Gist 后可在电脑和手机之间同步进度（token 只保存在本机）。'],
       ['本地优先', '纯静态、无第三方依赖，默认不联网，双击 index.html 即可离线使用；做题记录、标注与设置默认只保存在本机浏览器。']
@@ -2393,7 +2462,7 @@
     let html = '<div class="main-inner">';
     html += '<div class="page-head"><div><h1>关于</h1><p class="sub">研题 v' + APP_VERSION + ' · 学习通题库刷题与复习</p></div></div>';
     html += '<div class="card about-hero"><div><h3 class="card-title">这个网站是什么</h3>'
-      + '<p>研题是一个为期末复习准备的纯前端刷题工具：把题库导入浏览器，就可以做题、整理错题、分析薄弱章节，还能用 AI 生成解析与速记。所有学习数据默认只保存在你的浏览器里，不上传服务器。</p></div></div>';
+      + '<p>研题是一个为期末复习准备的纯前端刷题工具：把题库导入浏览器，就可以做题、整理错题、分析薄弱章节与难度短板，还能用 AI 生成解析与速记。所有学习数据默认只保存在你的浏览器里，不上传服务器。</p></div></div>';
     html += '<div class="section card"><h3 class="card-title">功能介绍</h3><div class="about-features">';
     feats.forEach(function (f, i) {
       html += '<div class="about-feature"><div class="af-num">' + (i + 1) + '</div><div><b>' + esc(f[0]) + '</b><span>' + esc(f[1]) + '</span></div></div>';
@@ -3071,6 +3140,8 @@
           } else {
             toast(file.name + ' 无法识别为题库 / 备份 / 标注文件'); summary.failed++;
           }
+        }).catch(function (err) {
+          toast(file.name + ' 读取失败：' + (err && err.message ? err.message : err)); summary.failed++;
         });
       });
     });
@@ -3183,12 +3254,13 @@
     raw.slice(0, 100).forEach(function (s) {
       if (!isPlainObject(s) || !Array.isArray(s.detail)) return;
       const detail = [];
-      s.detail.forEach(function (d) {
+      s.detail.slice(0, 5000).forEach(function (d) {
         if (!isPlainObject(d) || typeof d.qid !== 'string' || !QID_RE.test(d.qid)) return;
         const chosen = (typeof d.chosen === 'string' || typeof d.chosen === 'number' || typeof d.chosen === 'boolean' || Array.isArray(d.chosen)) ? d.chosen : null;
         detail.push({
           qid: d.qid, chosen: chosen, correct: d.correct === true ? true : (d.correct === false ? false : null),
-          partial: !!d.partial, score: typeof d.score === 'number' ? d.score : 0,
+          // 旧版多选题“半对 0.5 分”记录按新规则归一为答错 0 分
+          partial: false, score: d.correct === true ? 1 : 0,
           answered: d.answered !== false, errorTag: typeof d.errorTag === 'string' ? d.errorTag.slice(0, 60) : null,
           elapsedMs: toNum(d.elapsedMs)
         });
@@ -3197,10 +3269,9 @@
       const total = detail.length;
       const blank = detail.filter(isBlankDetail).length;
       const correct = detail.filter(function (d) { return d.correct === true; }).length;
-      const partial = detail.filter(function (d) { return !isBlankDetail(d) && d.correct === false && d.partial; }).length;
-      const wrong = detail.filter(function (d) { return !isBlankDetail(d) && d.correct === false && !d.partial; }).length;
+      const wrong = detail.filter(function (d) { return !isBlankDetail(d) && d.correct === false; }).length;
       const graded = detail.filter(function (d) { return d.correct !== null; }).length;
-      const earned = correct + partial * 0.5;
+      const earned = correct;
       out.push({
         id: typeof s.id === 'string' && s.id ? s.id.slice(0, 80) : ('s' + out.length + '_' + out.length),
         bankId: typeof s.bankId === 'string' ? s.bankId.slice(0, 80) : '',
@@ -3208,7 +3279,7 @@
         title: typeof s.title === 'string' && s.title ? s.title.slice(0, 200) : '历史记录',
         mode: s.mode === 'exam' ? 'exam' : 'practice', exam: !!s.exam,
         startedAt: toNum(s.startedAt), finishedAt: toNum(s.finishedAt) || Date.now(), durationMs: toNum(s.durationMs),
-        total: total, answered: total - blank, graded: graded, correct: correct, partial: partial,
+        total: total, answered: total - blank, graded: graded, correct: correct, partial: 0,
         wrong: wrong, blank: blank, unanswered: blank,
         earned: earned, isMock: !!s.isMock,
         accuracy: graded ? earned / graded : 0, detail: detail
@@ -3217,15 +3288,55 @@
     return out;
   }
 
+  // 进行中的练习：校验并清洗（本地缓存与备份导入共用），结构不合法返回 null
+  function sanitizeQuizState(raw) {
+    if (!isPlainObject(raw) || !Array.isArray(raw.items) || !raw.items.length || raw.items.length > 5000) return null;
+    const items = [];
+    for (let i = 0; i < raw.items.length; i++) {
+      const it = raw.items[i];
+      if (!isPlainObject(it) || typeof it.qid !== 'string' || !S.qmap.has(it.qid)) return null;
+      const q = S.qmap.get(it.qid).q;
+      const nOpt = q && Array.isArray(q.options) ? q.options.length : 0;
+      let chosen = null;
+      if (Array.isArray(it.chosen)) chosen = it.chosen.filter(function (x) { return typeof x === 'string'; }).slice(0, 8);
+      else if (typeof it.chosen === 'string' || typeof it.chosen === 'number' || typeof it.chosen === 'boolean') chosen = it.chosen;
+      let perm = null;
+      if (Array.isArray(it.perm) && nOpt > 1 && it.perm.length === nOpt && it.perm.every(function (x) {
+        return typeof x === 'number' && Math.floor(x) === x && x >= 0 && x < nOpt;
+      }) && new Set(it.perm).size === nOpt) perm = it.perm.slice();
+      const submitted = !!it.submitted;
+      const correct = it.correct === true ? true : (it.correct === false ? false : null);
+      items.push({
+        qid: it.qid, perm: perm, chosen: chosen, submitted: submitted, correct: correct,
+        // 多选半对已取消：旧记录里的 0.5 分统一归一为 1 / 0
+        partial: false, score: submitted ? (correct === true ? 1 : 0) : null,
+        recorded: !!it.recorded, errorTag: typeof it.errorTag === 'string' ? it.errorTag.slice(0, 60) : null,
+        elapsedMs: toNum(it.elapsedMs)
+      });
+    }
+    const index = typeof raw.index === 'number' && isFinite(raw.index) ? Math.max(0, Math.min(items.length - 1, Math.floor(raw.index))) : 0;
+    const activeMs = typeof raw.activeMs === 'number' && isFinite(raw.activeMs) && raw.activeMs >= 0
+      ? raw.activeMs : items.reduce(function (sum, it) { return sum + it.elapsedMs; }, 0);
+    return {
+      id: typeof raw.id === 'string' && raw.id ? raw.id.slice(0, 80) : ('s' + Date.now().toString(36)),
+      bankId: typeof raw.bankId === 'string' ? raw.bankId.slice(0, 80) : '',
+      mode: raw.mode === 'exam' ? 'exam' : 'practice',
+      title: typeof raw.title === 'string' && raw.title ? raw.title.slice(0, 200) : '练习',
+      exam: !!raw.exam, createdAt: toNum(raw.createdAt) || Date.now(),
+      activeSince: null, activeMs: activeMs, index: index,
+      isMock: !!raw.isMock, sequential: !!raw.sequential, manualPaused: !!raw.manualPaused,
+      streak: { good: toCount(raw.streak && raw.streak.good), bad: toCount(raw.streak && raw.streak.bad) },
+      items: items
+    };
+  }
+
   // 设置还原：只接受已知字段并做范围校验，避免损坏备份把状态写坏
   function applyImportedSettings(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
     const next = Object.assign({}, S.settings);
     if (['light', 'dark', 'system'].indexOf(raw.theme) >= 0) {
       next.theme = raw.theme;
-      if (raw.theme === 'system') next.themeExplicit = false;
-      else next.themeExplicit = raw.themeExplicit === false ? false : true;
-      if (next.theme === 'system') next.themeExplicit = false;
+      next.themeExplicit = raw.theme !== 'system';
     }
     ['fx', 'sound', 'bgm', 'shuffleOptions', 'skipDone', 'examMix', 'sidebarHidden'].forEach(function (k) {
       if (typeof raw[k] === 'boolean') next[k] = raw[k];
@@ -3282,17 +3393,9 @@
     if (Object.prototype.hasOwnProperty.call(d, 'quiz')) {
       const srcQuiz = d.quiz;
       if (srcQuiz && typeof srcQuiz === 'object' && Array.isArray(srcQuiz.items) && srcQuiz.items.length) {
-        const okItems = srcQuiz.items.every(function (it) { return it && typeof it.qid === 'string' && S.qmap.has(it.qid); });
-        if (okItems) {
-          const restored = srcQuiz;
-          if (typeof restored.activeMs !== 'number') {
-            restored.activeMs = restored.items.reduce(function (sum, it) { return sum + (Number(it && it.elapsedMs) || 0); }, 0);
-          }
-          restored.manualPaused = !!restored.manualPaused;
-          // 恢复后先保持暂停，等真正进入答题页时由 syncQuizTimer() 自动续上
-          restored.activeSince = null;
-          if (typeof restored.index !== 'number' || restored.index < 0 || restored.index >= restored.items.length) restored.index = 0;
-          S.quiz = restored;
+        const cleanQuiz = sanitizeQuizState(srcQuiz);
+        if (cleanQuiz) {
+          S.quiz = cleanQuiz;
           quizState = 'restored';
         } else {
           S.quiz = null;
@@ -3353,6 +3456,22 @@
     return fnv1a(str) + ':' + str.length;
   }
   function syncIsEnabled() { return !!(syncCfg && syncCfg.enabled && syncCfg.token && syncCfg.gistId); }
+  function loadSyncCfg() {
+    const raw = loadLS(LS.sync, {});
+    const d = isPlainObject(raw) ? raw : {};
+    const cfg = {
+      enabled: d.enabled === true,
+      token: typeof d.token === 'string' ? d.token : '',
+      gistId: typeof d.gistId === 'string' ? d.gistId : '',
+      filename: SYNC_FILE,
+      githubLogin: typeof d.githubLogin === 'string' ? d.githubLogin.slice(0, 100) : '',
+      lastRemoteUpdatedAt: typeof d.lastRemoteUpdatedAt === 'string' ? d.lastRemoteUpdatedAt : '',
+      lastSyncHash: typeof d.lastSyncHash === 'string' ? d.lastSyncHash : '',
+      lastSyncedAt: toNum(d.lastSyncedAt), lastPullAt: toNum(d.lastPullAt)
+    };
+    if (!cfg.token || !cfg.gistId) cfg.enabled = false;
+    return cfg;
+  }
   function saveSyncCfg() {
     try { localStorage.setItem(LS.sync, JSON.stringify(syncCfg)); }
     catch (e) { toast('保存云同步配置失败（本地存储空间不足）'); }
@@ -3417,6 +3536,7 @@
     try { data = await res.json(); } catch (e) { data = null; }
     if (!res.ok) {
       const msg = data && data.message ? data.message : ('HTTP ' + res.status);
+      if (res.status === 403 && /rate limit/i.test(msg)) throw new Error('GitHub API 请求过于频繁被限流，请稍后再试（' + msg + '）');
       if (res.status === 401 || res.status === 403) throw new Error('token 无效或权限不足（' + msg + '）');
       if (res.status === 404) throw new Error('云端 Gist 不存在或无权访问（' + msg + '）');
       throw new Error(msg);
@@ -3450,7 +3570,7 @@
     return { gist: gist, payload: parsed.payload, updatedAt: parsed.updatedAt, hash: parsed.hash };
   }
 
-  async   function pushLocal(payload, hash, opts) {
+  async function pushLocal(payload, hash, opts) {
     opts = opts || {};
     const content = JSON.stringify(payload);
     const res = await ghRequest(syncCfg.token, '/gists/' + encodeURIComponent(syncCfg.gistId), {
@@ -3659,7 +3779,7 @@
           no: i + 1, qid: d.qid, type: q ? q.type : '', category: q ? q.category : '',
           question: q ? q.stem : '', options: q ? q.options : [],
           yourAnswer: q ? chosenText(q, d.chosen) : String(d.chosen), correctAnswer: q ? formatAnswerText(q, q.answer) : '',
-          result: d.correct === true ? 'correct' : (d.correct === false ? (d.partial ? 'partial' : (d.answered ? 'wrong' : 'blank_wrong')) : 'blank'),
+          result: d.correct === true ? 'correct' : (d.correct === false ? (d.answered ? 'wrong' : 'blank_wrong') : 'blank'),
           score: d.score,
           errorTag: d.errorTag || '', elapsedMs: d.elapsedMs || 0
         };
@@ -3673,7 +3793,7 @@
     const rows = [['序号', '题型', '章节', '题干', '你的答案', '正确答案', '结果', '用时(秒)', '错因']];
     r.detail.forEach(function (d, i) {
       const q = (S.qmap.get(d.qid) || {}).q;
-      const result = d.correct === true ? '正确' : (d.correct === false ? (d.partial ? '半对(0.5分)' : (d.answered ? '错误' : '未作答(计错)')) : '未作答');
+      const result = d.correct === true ? '正确' : (d.correct === false ? (d.answered ? '错误' : '未作答(计错)') : '未作答');
       rows.push([i + 1, q ? TYPE_LABEL[q.type] : '', q ? q.category : '', q ? q.stem : '', q ? chosenText(q, d.chosen) : '', q ? formatAnswerText(q, q.answer) : '', result, Math.round((d.elapsedMs || 0) / 1000), d.errorTag || '']);
     });
     download('成绩记录-' + dateStamp() + '.csv', toCSV(rows), 'text/csv');
@@ -4335,10 +4455,19 @@
 
   function boot() {
     const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false, diffFilter: '', syncIntervalMin: 10 }, loadLS(LS.settings, {}));
+    const savedSettings = loadLS(LS.settings, {});
+    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false, diffFilter: '', syncIntervalMin: 10 }, isPlainObject(savedSettings) ? savedSettings : {});
+    if (['light', 'dark', 'system'].indexOf(S.settings.theme) < 0) S.settings.theme = 'system';
     if (['random', 'seq'].indexOf(S.settings.randomKind) < 0) S.settings.randomKind = 'random';
     if (SYNC_INTERVALS.indexOf(Number(S.settings.syncIntervalMin)) < 0) S.settings.syncIntervalMin = 10;
     if (['10', '20', '30', '50', '100', 'all'].indexOf(S.settings.randomCount) < 0) S.settings.randomCount = '20';
+    if (S.settings.diffFilter !== '' && ['难', '中', '易'].indexOf(S.settings.diffFilter) < 0) S.settings.diffFilter = '';
+    if (typeof S.settings.sfxVol !== 'number' || !isFinite(S.settings.sfxVol)) S.settings.sfxVol = 1;
+    else S.settings.sfxVol = Math.max(0, Math.min(1, S.settings.sfxVol));
+    if (typeof S.settings.bgmVol !== 'number' || !isFinite(S.settings.bgmVol)) S.settings.bgmVol = 0.6;
+    else S.settings.bgmVol = Math.max(0, Math.min(1, S.settings.bgmVol));
+    if (typeof S.settings.sidebarW !== 'number' || !isFinite(S.settings.sidebarW)) S.settings.sidebarW = 230;
+    else S.settings.sidebarW = Math.max(180, Math.min(460, Math.round(S.settings.sidebarW)));
     S.settings.examMix = !!S.settings.examMix;
     S.settings.skipDone = !!S.settings.skipDone;
     S.settings.shuffleOptions = !!S.settings.shuffleOptions;
@@ -4349,7 +4478,7 @@
     S.sessions = sanitizeSessions(loadLS(LS.sessions, [])) || [];
     S.userBanks = sanitizeUserBanks(loadLS(LS.banks, [])) || [];
     S.builtinBanks = Array.isArray(BUILTIN_BANKS) ? BUILTIN_BANKS : [];
-    syncCfg = Object.assign({ enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0, lastPullAt: 0 }, loadLS(LS.sync, {}));
+    syncCfg = loadSyncCfg();
     if (!Array.isArray(S.sessions)) S.sessions = [];
     if (!isPlainObject(S.settings)) S.settings = {};
     migrateMarks();
@@ -4358,15 +4487,8 @@
     if (S.bankFilter.diff && ['难', '中', '易'].indexOf(S.bankFilter.diff) < 0) S.bankFilter.diff = '';
     rebuildBanks();
     const savedQuiz = loadLS(LS.quiz, null);
-    if (savedQuiz && Array.isArray(savedQuiz.items) && savedQuiz.items.length) {
-      S.quiz = savedQuiz;
-      if (typeof savedQuiz.activeMs !== 'number') {
-        savedQuiz.activeMs = savedQuiz.items.reduce(function (sum, it) { return sum + (Number(it && it.elapsedMs) || 0); }, 0);
-      }
-      savedQuiz.manualPaused = !!savedQuiz.manualPaused;
-      // 启动时默认停在总览页，计时先保持暂停；进入答题页后自动继续
-      savedQuiz.activeSince = null;
-    }
+    S.quiz = sanitizeQuizState(savedQuiz);
+    if (savedQuiz && !S.quiz) { try { localStorage.removeItem(LS.quiz); } catch (e) { /* 忽略 */ } }
     applyTheme();
     applyFx();
     applySidebar();
