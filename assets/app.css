@@ -1043,3 +1043,15 @@ html[data-fx="on"] .paused-box { animation: pausedIn .32s cubic-bezier(.2,.85,.2
   }
   .party-layer, .confetti { display: none !important; }
 }
+
+/* 快捷键与快捷设置面板 */
+.shortcuts-modal .intro-list { margin-bottom: 12px; }
+.shortcut-settings {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 16px;
+  padding: 10px 14px; margin-bottom: 14px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--line-2);
+}
+.shortcut-settings .set-row { min-height: 34px; }
+.shortcut-settings .set-label { font-size: 13px; }
+.side-foot .shortcut-btn { width: 100%; margin: 2px 0 6px; justify-content: center; }
+@media (max-width: 640px) { .shortcut-settings { grid-template-columns: 1fr; } }
