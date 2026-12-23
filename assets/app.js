@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.21.0';
+  const APP_VERSION = '0.22.0';
   const LS = {
     banks: 'mtq.banks.v1',
     progress: 'mtq.progress.v1',
@@ -518,10 +518,11 @@
   }
   function isMastered(qid) { return isDone(qid) || isAutoMastered(qid); }
 
-  function recordAnswer(qid, correct, elapsedMs) {
+  function recordAnswer(qid, correct, elapsedMs, score) {
+    const sc = (typeof score === 'number' && isFinite(score)) ? clamp01(score) : (correct ? 1 : 0);
     let p = S.progress[qid];
     if (!p) {
-      p = { attempts: 0, correct: 0, wrong: 0, streak: 0, last: null, lastAt: 0, firstAt: 0, timeMs: 0, errorTags: {}, history: [] };
+      p = { attempts: 0, correct: 0, wrong: 0, streak: 0, last: null, lastAt: 0, firstAt: 0, timeMs: 0, errorTags: {}, history: [], firstScore: sc, lastScore: sc };
       S.progress[qid] = p;
     }
     const now = Date.now();
@@ -529,11 +530,26 @@
     p.timeMs = (p.timeMs || 0) + Math.max(0, Number(elapsedMs) || 0);
     if (correct) { p.correct = (p.correct || 0) + 1; p.streak = (p.streak || 0) + 1; p.last = 'correct'; }
     else { p.wrong = (p.wrong || 0) + 1; p.streak = 0; p.last = 'wrong'; }
+    p.lastScore = sc;
+    if (typeof p.firstScore !== 'number') {
+      // 旧记录首次补充：仅当这次确实是第一次作答时写入
+      p.firstScore = (p.attempts === 1 && Array.isArray(p.history)) ? sc : progressFirstScoreFromHistory(p);
+      if (typeof p.firstScore !== 'number') delete p.firstScore;
+    }
     p.lastAt = now; if (!p.firstAt) p.firstAt = now;
     if (!Array.isArray(p.history)) p.history = [];
-    p.history.push({ t: now, r: correct ? 'c' : 'w' });
+    p.history.push({ t: now, r: correct ? 'c' : 'w', s: sc });
     if (p.history.length > 40) p.history.splice(0, p.history.length - 40);
     saveLS(LS.progress, S.progress);
+  }
+  // 旧数据的首次作答得分：历史记录第 1 条（历史未截断时可信）；旧版半对只记 r='w'，按 0 分
+  function progressFirstScoreFromHistory(p) {
+    if (!p || typeof p !== 'object') return null;
+    if (typeof p.firstScore === 'number' && isFinite(p.firstScore)) return clamp01(p.firstScore);
+    if (!Array.isArray(p.history) || !p.history.length) return null;
+    const attempts = Number(p.attempts) || 0;
+    if (attempts > 40 && p.history.length < attempts) return null;
+    return p.history[0] && p.history[0].r === 'c' ? 1 : 0;
   }
 
   function tagError(item, tag) {
@@ -799,6 +815,158 @@
       .sort(function (a, b) { return accOf(a) - accOf(b) || a.attempts - b.attempts; })[0] || null;
   }
 
+  // ---------------------------------------------------------------------------
+  // 考试成绩预测
+  //   已做部分：按每题当前状态计（已掌握 = 满分，否则按最新一次作答得分）
+  //   未做部分：用「第一次作答」的正确率推算（不含错题重做与复习后的再次作答），
+  //            默认按未做题的难度 / 题型分布做平滑加权，避免只做过易题导致高估
+  //   预测得分（百分制）= (已做部分得分 + 未做部分推算得分) / 题库总题数 × 100
+  // ---------------------------------------------------------------------------
+  const FORECAST_SHRINK = 6; // 难度 / 题型分组的平滑伪计数：样本越少，越向总体首次正确率回退
+  function pct1(x) { return Math.round((Number(x) || 0) * 1000) / 10 + '%'; }
+  function progressLastScore(p) {
+    if (!p) return 0;
+    if (typeof p.lastScore === 'number' && isFinite(p.lastScore)) return clamp01(p.lastScore);
+    return p.last === 'correct' ? 1 : 0;
+  }
+  function forecastDiffKey(q) {
+    return (q && (q.difficulty === '难' || q.difficulty === '中' || q.difficulty === '易')) ? q.difficulty : '未标注';
+  }
+  function examForecast(bank) {
+    const qs = bank && Array.isArray(bank.questions) ? bank.questions : [];
+    const total = qs.length;
+    if (!total) {
+      return { total: 0, covered: 0, attempted: 0, masteredOnly: 0, unseen: 0, coverage: 0, doneAcc: null, donePoints: 0, firstAcc: null, firstN: 0, adjustedAcc: null, unseenPoints: 0, predAcc: null, score: null };
+    }
+    let attempted = 0, masteredOnly = 0, covered = 0, doneEarned = 0;
+    let firstSum = 0, firstN = 0, attemptCorrect = 0, attemptN = 0;
+    const samples = [];
+    const unseenQs = [];
+    qs.forEach(function (q) {
+      const p = pget(q.qid);
+      const mastered = isMastered(q.qid);
+      const hasAtt = !!(p && p.attempts > 0);
+      if (hasAtt) {
+        attempted++;
+        covered++;
+        doneEarned += mastered ? 1 : progressLastScore(p);
+        const fs = progressFirstScoreFromHistory(p);
+        if (fs !== null) { firstSum += fs; firstN++; samples.push({ q: q, s: fs }); }
+        attemptCorrect += Number(p.correct) || 0;
+        attemptN += Number(p.attempts) || 0;
+      } else if (mastered) {
+        masteredOnly++;
+        covered++;
+        doneEarned += 1;
+      } else {
+        unseenQs.push(q);
+      }
+    });
+    const unseenN = unseenQs.length;
+    const doneAcc = covered ? doneEarned / covered : null;
+    // 首次作答正确率：取每题 history 的第一次作答；旧记录没有首次字段时由历史推导，缺失时退回累计正确率
+    const firstAcc = firstN ? firstSum / firstN : (attemptN ? attemptCorrect / attemptN : null);
+    let adjustedAcc = null;
+    if (unseenN && firstAcc !== null) {
+      const base = firstAcc;
+      const groupEffect = function (keyFn) {
+        const map = {};
+        samples.forEach(function (sm) {
+          const k = keyFn(sm.q);
+          if (!map[k]) map[k] = { n: 0, sum: 0 };
+          map[k].n++;
+          map[k].sum += sm.s - base;
+        });
+        const out = {};
+        Object.keys(map).forEach(function (k) { out[k] = map[k].sum / (map[k].n + FORECAST_SHRINK); });
+        return out;
+      };
+      const diffEff = groupEffect(forecastDiffKey);
+      const typeEff = groupEffect(function (q) { return q.type; });
+      let estSum = 0;
+      unseenQs.forEach(function (q) {
+        estSum += clamp01(base + (diffEff[forecastDiffKey(q)] || 0) + (typeEff[q.type] || 0));
+      });
+      adjustedAcc = estSum / unseenN;
+    }
+    let predAcc = null;
+    if (unseenN) {
+      const pUnseen = adjustedAcc === null ? firstAcc : adjustedAcc;
+      if (pUnseen !== null) predAcc = (doneEarned + pUnseen * unseenN) / total;
+    } else if (covered) {
+      predAcc = doneEarned / total;
+    }
+    const donePoints = covered ? doneEarned / total * 100 : 0;
+    const unseenP = (adjustedAcc !== null) ? adjustedAcc : firstAcc;
+    const unseenPoints = (predAcc !== null && unseenN && unseenP !== null) ? unseenP * unseenN / total * 100 : 0;
+    return {
+      total: total, covered: covered, attempted: attempted, masteredOnly: masteredOnly, unseen: unseenN,
+      coverage: covered / total, doneAcc: doneAcc, donePoints: donePoints,
+      firstAcc: firstAcc, firstN: firstN, adjustedAcc: adjustedAcc, unseenPoints: unseenPoints,
+      predAcc: predAcc, score: predAcc === null ? null : Math.round(predAcc * 1000) / 10
+    };
+  }
+
+  function forecastCardHTML(bank, opts) {
+    opts = opts || {};
+    const f = examForecast(bank);
+    const full = !opts.compact;
+    const id = opts.id || 'exam-forecast';
+    let html = '<div class="section card forecast-card" id="' + id + '">'
+      + '<h3 class="card-title">' + (full ? '考试成绩预测' : '成绩预测')
+      + ' <span class="hint">' + (full ? '满分 100 · 按当前做题记录估算' : '满分 100 · 粗略估算') + '</span>'
+      + (full ? '' : '<button class="btn sm ct-action" data-act="nav" data-view="analysis">查看分析</button>')
+      + '</h3>';
+    if (f.score === null) {
+      html += '<p class="hint-text" style="margin:0">'
+        + (f.covered ? '先做几道题，才能按第一次作答的正确率推算未做部分。'
+          : '还没有做题记录。先做几道题，这里会按「已做部分当前正确率 + 未做部分推算正确率」预测百分制成绩。')
+        + '</p></div>';
+      return html;
+    }
+    const grade = f.score >= 80 ? 'ok' : (f.score >= 60 ? 'mid' : 'bad');
+    const lost = Math.max(0, 100 - f.score);
+    let items = '';
+    items += '<div class="fc-item"><span class="fc-tag">已做</span>'
+      + '<span class="fc-main">' + f.covered + ' 题 · 占 ' + pct1(f.coverage) + '</span>'
+      + '<span class="fc-subline">当前正确率 <b>' + pct1(f.doneAcc) + '</b>（已掌握按对计，其余按最新作答得分）'
+      + ' → 贡献 <b>' + fmtScore(f.donePoints) + ' 分</b>'
+      + (f.masteredOnly ? ' · 含手动标记已掌握 ' + f.masteredOnly + ' 题' : '') + '</span></div>';
+    if (f.unseen > 0) {
+      const weighted = f.adjustedAcc !== null && Math.abs(f.adjustedAcc - f.firstAcc) >= 0.0005;
+      items += '<div class="fc-item unseen"><span class="fc-tag">未做</span>'
+        + '<span class="fc-main">' + f.unseen + ' 题 · 占 ' + pct1(f.unseen / f.total) + '</span>'
+        + '<span class="fc-subline">首次作答正确率 <b>' + pct1(f.firstAcc) + '</b>'
+        + (weighted ? '，按难度 / 题型加权后 <b>' + pct1(f.adjustedAcc) + '</b>' : '')
+        + ' → 贡献 <b>' + fmtScore(f.unseenPoints) + ' 分</b></span></div>';
+    } else {
+      items += '<div class="fc-item unseen"><span class="fc-tag">未做</span>'
+        + '<span class="fc-main">0 题 · 已覆盖全部题库</span>'
+        + '<span class="fc-subline">预测全部按已做部分的当前掌握情况计</span></div>';
+    }
+    html += '<div class="forecast-hero">'
+      + '<div class="forecast-score ' + grade + '"><div class="fc-num">' + fmtScore(f.score) + '<small>分</small></div><div class="fc-sub">预测得分 / 100</div></div>'
+      + '<div class="forecast-items">' + items + '</div>'
+      + '</div>';
+    html += '<div class="forecast-bar" aria-hidden="true">'
+      + '<span class="fb-done" style="width:' + f.donePoints.toFixed(1) + '%"></span>'
+      + '<span class="fb-unseen" style="width:' + f.unseenPoints.toFixed(1) + '%"></span>'
+      + '<span class="fb-lost" style="width:' + lost.toFixed(1) + '%"></span>'
+      + '</div>'
+      + '<div class="forecast-legend">'
+      + '<span><i style="background:var(--ok)"></i>已做贡献 <b>' + fmtScore(f.donePoints) + ' 分</b></span>'
+      + '<span><i style="background:var(--accent)"></i>未做贡献 <b>' + fmtScore(f.unseenPoints) + ' 分</b></span>'
+      + '<span><i style="background:var(--line)"></i>预计失分 <b>' + fmtScore(lost) + ' 分</b></span>'
+      + '</div>';
+    if (full) {
+      html += '<p class="hint-text forecast-note">已做部分按每题当前掌握计（已掌握按对，其余按最新一次作答得分）。未做部分用「第一次作答」的正确率推算，'
+        + '不含错题重做和复习后再次作答带来的提升，并按未做题的难度 / 题型分布做平滑加权（样本较少的组会向总体首次正确率回退）。'
+        + '假设考试从本题库等概率抽题、每题等权；做题越多预测越准。</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function recommendations(bank, st) {
     const recs = [];
     if (st.attempted === 0) {
@@ -1029,8 +1197,21 @@
     S.showSheet = false;
     quizNavDir = null;
     saveQuiz();
+    // 开始练习自动收起侧边栏：手机端收起抽屉，桌面端折叠侧边栏（可用左侧按钮或 Alt+S 重新展开）
+    let autoCollapsed = false;
+    if (isMobileLayout()) setMobileSidebar(false);
+    else if (!S.settings.sidebarHidden) {
+      S.settings.sidebarHidden = true;
+      saveLS(LS.settings, S.settings);
+      applySidebar();
+      autoCollapsedSidebar = true;
+      autoCollapsed = true;
+    } else {
+      autoCollapsedSidebar = false;
+    }
     S.view = 'quiz'; S.freshView = true;
     render();
+    if (autoCollapsed) toast('已收起侧边栏，按 Alt+S 可展开');
   }
 
   function startSequential(category, opts) {
@@ -1232,7 +1413,7 @@
     else { const ok = !!result; g = { score: ok ? 1 : 0, correct: ok, partial: false }; }
     it.submitted = true; it.correct = !!g.correct; it.partial = !!g.partial; it.score = g.score;
     it.recorded = true;
-    recordAnswer(it.qid, it.correct, it.elapsedMs || 0);
+    recordAnswer(it.qid, it.correct, it.elapsedMs || 0, g.score);
     const quiz = S.quiz;
     if (quiz) {
       const st = quiz.streak || (quiz.streak = { good: 0, bad: 0 });
@@ -1256,15 +1437,21 @@
     refreshQuizCard();
   }
   function nextQuestion() {
-    const quiz = S.quiz; if (!quiz) return;
+    const quiz = S.quiz; if (!quiz) return false;
     syncInputs(); touchElapsed();
-    if (quiz.index >= quiz.items.length - 1) { finishQuiz(); return; }
+    if (quiz.index >= quiz.items.length - 1) {
+      // 最后一题：只有已提交才进入结果；「下一题 / →」不会替未提交的题提交
+      const it = curItem();
+      if (it && it.submitted) { finishQuiz(); return true; }
+      return false;
+    }
     quiz.index++;
     quizNavDir = 'next';
     quiz.activeSince = quiz.activeSince === null ? null : Date.now();
     saveQuiz();
     S.freshView = true;
     render();
+    return true;
   }
   function prevQuestion() {
     const quiz = S.quiz; if (!quiz) return;
@@ -1300,13 +1487,26 @@
     S.freshView = true;
     render();
   }
-  function endPractice() {
+  async function endPractice() {
     const quiz = S.quiz; if (!quiz || quiz.exam) return;
     let un = 0, done = 0;
     quiz.items.forEach(function (it) { if (isAnswered(it) || it.submitted) done++; else un++; });
     if (!done) { toast('还没有作答任何题目'); return; }
-    const msg = un > 0 ? ('还有 ' + un + ' 题未作答，结束后只按已作答的 ' + done + ' 题生成结果（未作答的题不计入、不保存）。确定结束本次练习吗？') : '确定结束本次练习并查看结果吗？';
-    if (!confirm(msg)) return;
+    const ok = await uiConfirm({
+      title: '确定结束本次练习？',
+      subtitle: quiz.title,
+      message: un > 0
+        ? '还有 ' + un + ' 题未作答。结束后只按已作答的 ' + done + ' 题生成结果，未作答的题目不计入、不保存。'
+        : '所有 ' + done + ' 题都已作答，结束后会立即生成本次结果。',
+      facts: [
+        { k: '已作答', v: done + ' 题', tone: 'ok' },
+        { k: '未作答', v: un + ' 题', tone: un > 0 ? 'warn' : '' }
+      ],
+      confirmLabel: '结束并查看结果',
+      cancelLabel: '继续答题',
+      tone: 'warn'
+    });
+    if (!ok) return;
     finishQuiz();
   }
   function togglePause() {
@@ -1325,12 +1525,26 @@
       toast('已暂停，好好休息一下');
     }
   }
-  function finishExam() {
+  async function finishExam() {
     const quiz = S.quiz; if (!quiz || !quiz.exam) return;
     syncInputs();
-    let un = 0; quiz.items.forEach(function (it) { if (!isAnswered(it)) un++; });
-    const msg = un > 0 ? ('还有 ' + un + ' 题未作答，交卷后未作答将按错误计入。确定交卷吗？') : '确定交卷吗？';
-    if (!confirm(msg)) return;
+    let un = 0, done = 0;
+    quiz.items.forEach(function (it) { if (!isAnswered(it)) un++; else done++; });
+    const ok = await uiConfirm({
+      title: '确定交卷吗？',
+      subtitle: quiz.title,
+      message: un > 0
+        ? '还有 ' + un + ' 题未作答，交卷后未作答的题目将按错误计入本次成绩。'
+        : '所有 ' + done + ' 题都已作答，交卷后会统一判分并生成本次成绩。',
+      facts: [
+        { k: '已作答', v: done + ' 题', tone: 'ok' },
+        { k: '未作答', v: un + ' 题', tone: un > 0 ? 'warn' : '' }
+      ],
+      confirmLabel: '交卷',
+      cancelLabel: '继续答题',
+      tone: 'warn'
+    });
+    if (!ok) return;
     finishQuiz();
   }
 
@@ -1353,7 +1567,7 @@
           else if (it.submitted && it.correct !== null) g = { score: it.correct ? 1 : 0, correct: !!it.correct, partial: false };
           else if (answered) g = gradeAnswer(q, it.chosen);
           else g = { score: 0, correct: false, partial: false };
-          recordAnswer(it.qid, g.correct, it.elapsedMs || 0);
+          recordAnswer(it.qid, g.correct, it.elapsedMs || 0, g.score);
           it.correct = g.correct; it.partial = !!g.partial; it.score = g.score;
           it.submitted = true; it.recorded = true;
         } else {
@@ -1784,7 +1998,8 @@
   function volRow(key, label, val) {
     return '<div class="set-row vol-row"><svg class="set-ico" viewBox="0 0 24 24">' + (key === 'bgm' ? SETTING_ICONS.bgm : SETTING_ICONS.sound) + '</svg>'
       + '<span class="set-label">' + label + '</span>'
-      + '<input type="range" class="vol-slider" id="vol-' + key + '" min="0" max="100" value="' + val + '" style="--pct:' + val + '%" aria-label="' + label + '"></div>';
+      + '<span class="vol-wrap" style="--pct:' + val + '%"><span class="vol-track" aria-hidden="true"></span>'
+      + '<input type="range" class="vol-slider" id="vol-' + key + '" min="0" max="100" value="' + val + '" aria-label="' + label + '"></span></div>';
   }
 
   function updateSwitchDom(act, on) {
@@ -1891,9 +2106,9 @@
       + setRow('fx', '动效', S.settings.fx !== false, 'toggle-fx')
       + setRow('sound', '音效', S.settings.sound !== false, 'toggle-sound')
       + setRow('bgm', 'BGM', !!S.settings.bgm, 'toggle-bgm')
-      + themeRow()
       + volRow('sfx', '音效音量', Math.round((S.settings.sfxVol === undefined ? 1 : S.settings.sfxVol) * 100))
       + volRow('bgm', 'BGM 音量', Math.round((S.settings.bgmVol === undefined ? 0.6 : S.settings.bgmVol) * 100))
+      + themeRow()
       + '<div class="ver">v' + APP_VERSION + ' · 离线可用</div>'
       + '</div>';
     sb.innerHTML = html;
@@ -2044,7 +2259,7 @@
       + '<button class="btn primary" data-act="nav" data-view="quiz">继续答题</button></div></div>' : '';
 
     const pctOf = function (n) { return st.totalAll ? Math.round(n / st.totalAll * 1000) / 10 : 0; };
-    let html = '<div class="main-inner">' + resume;
+    let html = '<div class="main-inner home-inner">' + resume;
     html += '<div class="page-head"><div><h1>' + esc(bank.name) + '</h1>'
       + '<p class="sub">共 ' + st.totalAll + ' 题' + (st.doneCount ? ' · 已掌握 ' + st.doneCount + ' 题' : '') + (bank.source ? ' · ' + esc(bank.source) : '') + '</p></div>'
       + '<div class="head-actions"><button class="btn primary" data-act="nav" data-view="start">开始学习</button></div></div>';
@@ -2056,6 +2271,8 @@
       + '<div class="stat ok"><div class="k">已掌握</div><div class="v">' + st.mastered + '</div><div class="d">手动标记或连对 2 次</div></div>'
       + '<div class="stat"><div class="k">未做</div><div class="v">' + st.unseen + '</div><div class="d">尚未作答</div></div>'
       + '</div>';
+
+    html += forecastCardHTML(bank, { id: 'home-forecast', compact: true });
 
     html += '<div class="section grid-2">';
     // 掌握进度
@@ -2070,11 +2287,11 @@
       + '<span><i style="background:var(--bad)"></i>待订正 ' + st.pendingWrong + '</span>'
       + '<span><i style="background:var(--line)"></i>未做 ' + st.unseen + '</span>'
       + '</div>'
-      + '<p class="hint-text" style="margin:12px 0 0">连对 2 次自动记为已掌握；也可手动标记“已掌握”。</p></div>';
+      + '<p class="hint-text" style="margin:12px 0 0">连对 2 次自动记为已掌握；也可手动标记。</p></div>';
     // 快速开始
     const unseenCount = st.unseen;
     const wrongRedoN = wrongRedoList(bank, false).length;
-    html += '<div class="card"><h3 class="card-title">快速开始</h3><div class="quick-grid">'
+    html += '<div class="card quick-card"><h3 class="card-title">快速开始</h3><div class="quick-grid">'
       + '<button class="quick-btn" data-act="act" data-action="wrong"><b>错题重做 <span class="n">' + wrongRedoN + '</span></b><span>最近答错的题</span></button>'
       + '<button class="quick-btn" data-act="act" data-action="unseen"><b>未做题 <span class="n">' + unseenCount + '</span></b><span>从未做过</span></button>'
       + '<button class="quick-btn" data-act="act" data-action="star"><b>重点题</b><span>已标记重点</span></button>'
@@ -2398,11 +2615,14 @@
     html += '<div class="praise-card"><div class="praise-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3l1.7 4.6 4.6 1.7-4.6 1.7L12 15.6l-1.7-4.6L5.7 9.3l4.6-1.7z"/><path d="M18.5 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg></div>'
       + '<div class="praise-body"><div class="praise-title">' + esc(praise.title) + '</div><div class="praise-text">' + esc(praise.text) + '</div></div></div>';
 
+    html += forecastCardHTML(bank, { id: 'exam-forecast' });
+
     // 总览 + 掌握分布
     html += '<div class="analysis-grid">';
     html += '<div class="card"><h3 class="card-title">掌握分布</h3><div class="donut-wrap">' + donutSVG(parts, 132, 16)
-      + '<div class="donut-legend">' + parts.map(function (p) { return '<div class="dl"><i style="background:' + p.color + '"></i>' + p.label + '<span class="n">' + p.value + ' 题</span></div>'; }).join('') + '</div></div>'
-      + '<p class="hint-text" style="margin:12px 0 0">已练 ' + st.attempted + ' 题 · 累计作答 ' + st.attempts + ' 次</p></div>';
+      + '<div class="donut-legend">' + parts.map(function (p) { return '<div class="dl"><i style="background:' + p.color + '"></i>' + p.label + '<span class="n">' + p.value + ' 题</span></div>'; }).join('')
+      + '<div class="dl-note">已练 ' + st.attempted + ' 题 · 累计作答 ' + st.attempts + ' 次</div>'
+      + '</div></div></div>';
 
     html += '<div class="card"><h3 class="card-title">整体指标</h3><div class="stat-row analysis-stats' + (hasDiff ? '' : ' cols-3') + '">'
       + '<div class="stat"><div class="k">作答正确率</div><div class="v">' + (st.accuracy === null ? '—' : pct(st.accuracy)) + '</div><div class="d">按作答次数 · ' + st.correct + ' / ' + st.attempts + '</div></div>'
@@ -2846,11 +3066,11 @@
   // ---------------------------------------------------------------------------
   function viewAbout() {
     const feats = [
-      ['练习与模拟', '练习模式每题即时判分并显示解析；模拟模式交卷后统一判分。两种模式共用题目设置：抽题方式、题量、只刷题型、只刷难度、考试题型（按 6 : 2 : 2 比例）、只做未做题与选项乱序。'],
+      ['练习与模拟', '练习模式每题即时判分并显示解析；模拟模式交卷后统一判分。两种模式共用题目设置：抽题方式、题量、只刷题型、只刷难度、考试题型（按 6 : 2 : 2 比例）、只做未做题与选项乱序。开始练习时自动收起侧边栏，结束练习或交卷使用站内确认弹窗。'],
       ['题库与背题', '内置 ' + S.builtinBanks.length + ' 个题库共 ' + S.builtinBanks.reduce(function (a, b) { return a + b.questions.length; }, 0) + ' 题，可按章节、题型、难度、状态筛选；题目默认展示选项但不标答案，点「看答案」或开启「背题模式」才高亮答案与解析；还能用「题目设置」面板直接做当前筛选范围内的题目，也可导入自己的 .qbank.json 题库。'],
       ['错题与标注', '做错的题自动进入错题本，列表默认展示选项但不标答案，点「看答案」才显示答案与解析；支持单题重做与整组重做，重做前可设置只刷题型、题目乱序与选项乱序；每题可标记已掌握 / 重点 / 存疑，记录速记口诀、补充说明与逐选项辨析。'],
       ['AI 解析', '一键复制题目与提示词，发给任意 AI 后粘贴回复自动识别保存；支持批量为每题生成简明解析、口诀和每个选项的单独辨析。'],
-      ['学习分析', '掌握分布、正确率、错因分布、题型正确率表（含题型短板诊断与「只练某题型」）、难度掌握表（难/中/易正确率、短板诊断，可只练某一难度）、章节掌握表、高频错题与成绩走势；并按学习时长、正确率与掌握度给出对应的鼓励。'],
+      ['学习分析', '掌握分布、正确率、错因分布、题型正确率表（含题型短板诊断与「只练某题型」）、难度掌握表（难/中/易正确率、短板诊断，可只练某一难度）、章节掌握表、高频错题、成绩走势与考试成绩预测（已做按当前掌握、未做按首次作答正确率并按难度 / 题型加权推算）；并按学习时长、正确率与掌握度给出对应的鼓励。'],
       ['多端体验', '桌面端支持键盘快捷键与全屏答题，手机端支持左右滑动切题；深色模式默认跟随系统；暂停、连续答对与小测验结束都有对应的动画与鼓励。'],
       ['备份与云同步', '可导出 / 导入完整备份并支持撤销导入；连接 GitHub 私密 Gist 后可在电脑和手机之间同步进度（token 只保存在本机）。'],
       ['本地优先', '纯静态、无第三方依赖，默认不联网，双击 index.html 即可离线使用；做题记录、标注与设置默认只保存在本机浏览器。']
@@ -2946,11 +3166,50 @@
       syncQuizTimer();
     }).observe(root, { childList: true });
   }
-  function closeModal() {
+  let confirmResolve = null; // 站内确认弹窗的 Promise resolve；关闭弹窗时统一结算
+  function closeModal(result) {
     keyCapture = null;
     const r = $('#modal-root'); if (!r) return;
     r.innerHTML = '';
+    const res = confirmResolve;
+    confirmResolve = null;
+    if (res) res(result === true);
     syncQuizTimer();
+  }
+
+  // 站内确认弹窗（替代原生 confirm）：返回 Promise<boolean>；Esc / 点遮罩 / 取消都算 false
+  // opts: { title, subtitle, message, facts:[{k,v,tone}], confirmLabel, cancelLabel, tone: 'warn'|'danger'|'info' }
+  function uiConfirm(opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      if (confirmResolve) { const prev = confirmResolve; confirmResolve = null; prev(false); }
+      confirmResolve = resolve;
+      const tone = opts.tone === 'danger' ? 'danger' : (opts.tone === 'info' ? 'info' : 'warn');
+      const icons = {
+        warn: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L2.4 17.4A2 2 0 0 0 4.1 20.4h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
+        danger: '<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+        info: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.3 1-1.3 1.9M12 17h.01"/>'
+      };
+      const facts = Array.isArray(opts.facts) ? opts.facts : [];
+      const title = opts.title || '请确认';
+      const confirmLabel = opts.confirmLabel || '确定';
+      const cancelLabel = opts.cancelLabel || '取消';
+      let html = '<div class="modal-mask" data-act="modal-mask"><div class="modal confirm-modal tone-' + tone + '" role="dialog" aria-modal="true" aria-labelledby="confirm-title">'
+        + '<div class="confirm-head"><div class="confirm-ico" aria-hidden="true"><svg viewBox="0 0 24 24">' + icons[tone] + '</svg></div>'
+        + '<div class="confirm-headtext"><h3 id="confirm-title">' + esc(title) + '</h3>'
+        + (opts.subtitle ? '<div class="modal-sub">' + esc(opts.subtitle) + '</div>' : '') + '</div></div>';
+      if (opts.message) html += '<div class="confirm-msg">' + esc(opts.message).replace(/\n/g, '<br>') + '</div>';
+      if (facts.length) {
+        html += '<div class="confirm-facts">' + facts.map(function (f) {
+          return '<div class="cf-item' + (f.tone === 'warn' || f.tone === 'ok' ? ' ' + f.tone : '') + '">'
+            + '<span class="cf-k">' + esc(f.k || '') + '</span><b class="cf-v">' + esc(f.v === undefined ? '' : String(f.v)) + '</b></div>';
+        }).join('') + '</div>';
+      }
+      html += '<div class="m-actions confirm-actions"><button class="btn" data-act="confirm-cancel">' + esc(cancelLabel) + '</button>'
+        + '<button class="btn ' + (tone === 'danger' ? 'danger-solid' : 'primary') + '" data-act="confirm-ok">' + esc(confirmLabel) + '</button></div>'
+        + '</div></div>';
+      $('#modal-root').innerHTML = html;
+    });
   }
 
   // 快捷键设置面板：按 ? 或点击侧边栏键盘图标打开；只管理答题页快捷键，可点击按键自定义
@@ -3047,9 +3306,11 @@
         else p.wrong = Math.max(0, (p.wrong || 0) - 1);
         if (Array.isArray(p.history)) {
           const want = wasRight ? 'c' : 'w';
+          let removedFirst = false;
           for (let i = p.history.length - 1; i >= 0; i--) {
             if (p.history[i] && p.history[i].r === want) {
               const h = p.history.splice(i, 1)[0];
+              if (i === 0) removedFirst = true;
               if (h && h.tag && p.errorTags && p.errorTags[h.tag]) {
                 p.errorTags[h.tag] = Math.max(0, p.errorTags[h.tag] - 1);
                 if (!p.errorTags[h.tag]) delete p.errorTags[h.tag];
@@ -3057,14 +3318,23 @@
               break;
             }
           }
+          if (removedFirst) {
+            const nh = p.history[0];
+            if (nh) p.firstScore = (typeof nh.s === 'number') ? nh.s : (nh.r === 'c' ? 1 : 0);
+            else delete p.firstScore;
+          }
         }
         if (p.attempts <= 0) {
           p.attempts = 0; p.correct = 0; p.wrong = 0; p.streak = 0; p.last = null; p.lastAt = 0; p.firstAt = 0; p.errorTags = {};
           if (Array.isArray(p.history)) p.history = [];
+          delete p.firstScore; delete p.lastScore;
         } else if (Array.isArray(p.history) && p.history.length) {
           const last = p.history[p.history.length - 1];
           p.last = last.r === 'c' ? 'correct' : 'wrong';
           p.lastAt = last.t || p.lastAt;
+          if (typeof last.s === 'number') p.lastScore = last.s;
+          else if (last.r === 'c') p.lastScore = 1;
+          else delete p.lastScore;
           const want = last.r === 'c' ? 'c' : 'w';
           let streak = 0;
           for (let i = p.history.length - 1; i >= 0; i--) { if (p.history[i] && p.history[i].r === want) streak++; else break; }
@@ -3406,11 +3676,21 @@
     render();
   }
 
-  function switchBank(val) {
+  async function switchBank(val) {
     setBankMenuOpen(false);
     if (!S.banks.some(function (b) { return b.id === val; })) return false;
     if (val === S.bankId) { closeModal(); setMobileSidebar(false); return true; }
-    if (S.quiz && !confirm('切换课程会放弃当前未完成的练习，确定切换吗？')) return false;
+    if (S.quiz) {
+      const ok = await uiConfirm({
+        title: '切换课程？',
+        subtitle: S.quiz.title,
+        message: '当前还有未完成的练习，切换课程会放弃这次练习的进度。',
+        confirmLabel: '切换并放弃练习',
+        cancelLabel: '继续答题',
+        tone: 'warn'
+      });
+      if (!ok) return false;
+    }
     S.quiz = null; saveQuiz();
     S.bankId = val; S.settings.currentBank = val; saveLS(LS.settings, S.settings);
     S.bankFilter = { q: '', cat: '', type: '', diff: '', mark: '' }; S.bankLimit = 60; S.expanded = new Set(); S.wrongExpanded = new Set(); S.showSheet = false;
@@ -3492,8 +3772,15 @@
     else render();
   }
 
-  function clearNoteEditor(qid) {
-    if (!confirm('清空自己给这道题写的速记和补充说明？（题库自带解析不受影响；内置补充会恢复显示）')) return;
+  async function clearNoteEditor(qid) {
+    const ok = await uiConfirm({
+      title: '清空这道题的标注？',
+      message: '会清空你为这道题写的速记和补充说明；题库自带解析不受影响，内置补充会恢复显示。',
+      confirmLabel: '清空标注',
+      cancelLabel: '保留',
+      tone: 'danger'
+    });
+    if (!ok) return;
     delete S.localNotes[qid];
     saveLS(LS.notes, S.localNotes);
     closeModal();
@@ -3553,14 +3840,21 @@
               toast(file.name + ' 备份文件格式不完整（缺少 data 数据）'); summary.failed++; return;
             }
             const when = data.exportedAt && !isNaN(new Date(data.exportedAt).getTime()) ? fmtDateTime(new Date(data.exportedAt).getTime()) : '未知时间';
-            const msg = '导入备份（导出于 ' + when + '，版本 ' + (data.version || '未知') + '）将覆盖当前的做题记录、标注、设置、正在进行的练习和手动导入的题库。\n\n导入前会自动保存一份本机快照，可在「记录与导出」点「撤销上次导入」恢复。确定继续吗？';
-            if (!confirm(msg)) return;
-            const info = restoreBackup(data);
-            summary.restored = true;
-            summary.restoredQuiz = info.quiz === 'restored';
-            summary.quizDropped = info.quiz === 'invalid';
-            summary.undoFailed = !info.undoOk;
-            return;
+            return uiConfirm({
+              title: '导入并覆盖当前数据？',
+              subtitle: '备份导出于 ' + when + ' · 版本 ' + (data.version || '未知'),
+              message: '导入后会覆盖当前的做题记录、标注、设置、正在进行的练习和手动导入的题库。\n导入前会自动保存一份本机快照，可在「记录与导出」点「撤销上次导入」恢复。',
+              confirmLabel: '导入并覆盖',
+              cancelLabel: '取消',
+              tone: 'warn'
+            }).then(function (ok) {
+              if (!ok) return;
+              const info = restoreBackup(data);
+              summary.restored = true;
+              summary.restoredQuiz = info.quiz === 'restored';
+              summary.quizDropped = info.quiz === 'invalid';
+              summary.undoFailed = !info.undoOk;
+            });
           }
           if (data && (data.app === 'mtq-session' || (typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.items) && ('total' in data) && ('correct' in data) && ('finishedAt' in data)))) {
             toast(file.name + ' 是成绩记录文件，不能导回恢复；请选择「导出全部备份 JSON」生成的文件'); summary.failed++; return;
@@ -3658,6 +3952,10 @@
         last: p.last === 'correct' || p.last === 'wrong' ? p.last : null,
         lastAt: toNum(p.lastAt), firstAt: toNum(p.firstAt), timeMs: toNum(p.timeMs), errorTags: {}, history: []
       };
+      // 首次 / 最新一次作答得分（0–1，含马原多选半对 0.5），供成绩预测使用；旧备份没有该字段时按历史推导
+      if (typeof p.firstScore === 'number' && isFinite(p.firstScore)) rec.firstScore = Math.max(0, Math.min(1, p.firstScore));
+      if (typeof p.lastScore === 'number' && isFinite(p.lastScore)) rec.lastScore = Math.max(0, Math.min(1, p.lastScore));
+      if (typeof rec.lastScore !== 'number' && rec.last === 'correct') rec.lastScore = 1;
       if (isPlainObject(p.errorTags)) {
         Object.keys(p.errorTags).forEach(function (k) {
           if (!UNSAFE_KEYS[k] && k.length <= 40) { const n = toCount(p.errorTags[k]); if (n) rec.errorTags[k] = n; }
@@ -3667,6 +3965,7 @@
         p.history.slice(-40).forEach(function (h) {
           if (!isPlainObject(h) || (h.r !== 'c' && h.r !== 'w')) return;
           const item = { t: toNum(h.t), r: h.r };
+          if (typeof h.s === 'number' && isFinite(h.s)) item.s = Math.max(0, Math.min(1, h.s));
           if (typeof h.tag === 'string' && h.tag.length <= 40) item.tag = h.tag;
           rec.history.push(item);
         });
@@ -4155,7 +4454,14 @@
 
   async function pullSyncForce() {
     if (!syncIsEnabled()) return;
-    if (!confirm('从云端拉取会覆盖本机的做题记录、设置和进行中的练习（拉取前会自动留一份本机快照），确定继续吗？')) return;
+    const ok = await uiConfirm({
+      title: '从云端拉取？',
+      message: '会用云端记录覆盖本机的做题记录、设置和进行中的练习。拉取前会自动保存一份本机快照。',
+      confirmLabel: '拉取云端',
+      cancelLabel: '取消',
+      tone: 'warn'
+    });
+    if (!ok) return;
     if (syncBusy) return;
     syncBusy = true; syncUiMsg = '正在拉取云端数据…'; updateSyncStatusDom();
     try {
@@ -4168,7 +4474,14 @@
 
   async function pushSyncForce() {
     if (!syncIsEnabled()) return;
-    if (!confirm('用本机当前数据覆盖云端同步记录？')) return;
+    const ok = await uiConfirm({
+      title: '用本机覆盖云端？',
+      message: '本机当前的做题记录与设置会覆盖云端同步记录，其他设备若还没同步将受影响。',
+      confirmLabel: '覆盖云端',
+      cancelLabel: '取消',
+      tone: 'warn'
+    });
+    if (!ok) return;
     if (syncBusy) return;
     syncBusy = true; syncUiMsg = '正在上传本机数据…'; updateSyncStatusDom();
     try {
@@ -4277,6 +4590,15 @@
   };
 
   function render() {
+    // 离开答题页后恢复「开始练习时自动收起」的侧边栏；用户手动切换过的不会被动改回
+    if (autoCollapsedSidebar && S.view !== 'quiz') {
+      autoCollapsedSidebar = false;
+      if (S.settings.sidebarHidden) {
+        S.settings.sidebarHidden = false;
+        saveLS(LS.settings, S.settings);
+        applySidebar();
+      }
+    }
     syncQuizTimer();
     const viewChanged = S.view !== S.lastView;
     const enteredQuiz = viewChanged && S.view === 'quiz';
@@ -4321,8 +4643,10 @@
       } else { toast('当前浏览器不支持全屏'); }
     } catch (e) { toast('当前环境无法进入全屏'); }
   }
+  let autoCollapsedSidebar = false; // 开始练习时自动收起侧边栏；离开答题页后恢复（用户手动操作的以用户为准）
   function toggleSidebar() {
     if (isMobileLayout()) { setMobileSidebar(!mobileSidebarOpen()); return; }
+    autoCollapsedSidebar = false;
     S.settings.sidebarHidden = !S.settings.sidebarHidden;
     saveLS(LS.settings, S.settings); applySidebar();
     const focused = document.activeElement;
@@ -4474,6 +4798,8 @@
     },
     'ai-save': function () { saveAiResultFromModal(); },
     'modal-close': function () { keyCapture = null; closeModal(); },
+    'confirm-ok': function () { closeModal(true); },
+    'confirm-cancel': function () { closeModal(false); },
     'open-shortcuts': function () { openShortcutsModal(); },
     'bind-key': function (el) {
       const act = el.dataset.action;
@@ -4574,8 +4900,15 @@
     'trigger-import': function () { const fi = $('#file-import'); if (fi) { fi.value = ''; fi.click(); } },
     'export-backup': function () { exportBackup(); },
     'export-notes': function () { exportNotes(); },
-    'undo-import': function () {
-      if (!confirm('恢复到上一次备份导入前的本机数据？当前状态会替换为导入前快照。')) return;
+    'undo-import': async function () {
+      const ok = await uiConfirm({
+        title: '撤销上次导入？',
+        message: '本机数据会恢复到上一次备份导入前的状态，当前状态将被替换。',
+        confirmLabel: '恢复到导入前',
+        cancelLabel: '取消',
+        tone: 'warn'
+      });
+      if (!ok) return;
       let snap;
       try { snap = JSON.parse(localStorage.getItem(LS.undo) || 'null'); } catch (e) { snap = null; }
       if (!snap || snap.app !== 'mtq-backup') { toast('没有可撤销的导入快照'); return; }
@@ -4604,8 +4937,15 @@
     'sync-now': function () { syncSmart(true); },
     'sync-push': function () { pushSyncForce(); },
     'sync-pull': function () { pullSyncForce(); },
-    'sync-disconnect': function () {
-      if (!confirm('断开云同步？只清除本机保存的 token 和 Gist 连接，不会删除云端 Gist，也不影响本机数据。')) return;
+    'sync-disconnect': async function () {
+      const ok = await uiConfirm({
+        title: '断开云同步？',
+        message: '只清除本机保存的 token 和 Gist 连接，不会删除云端 Gist，也不影响本机做题数据。',
+        confirmLabel: '断开云同步',
+        cancelLabel: '取消',
+        tone: 'warn'
+      });
+      if (!ok) return;
       if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
       syncCfg = { enabled: false, token: '', gistId: '', filename: SYNC_FILE, githubLogin: '', lastRemoteUpdatedAt: '', lastSyncHash: '', lastSyncedAt: 0, lastPullAt: 0 };
       syncConflictPending = false; syncUiMsg = ''; syncPendingRemote = null; syncPendingPush = false;
@@ -4638,24 +4978,47 @@
     'export-session-json': function () { exportSessionJSON(); },
     'export-session-csv': function () { exportSessionCSV(); },
     'export-csv-all': function () { exportAllCSV(); },
-    'clear-progress': function () {
-      if (!confirm('确定清空全部做题记录吗？（错题本、正确率、成绩历史都会清空，标注和笔记保留；不可撤销）')) return;
-      if (!confirm('再确认一次：真的要清空做题记录吗？')) return;
+    'clear-progress': async function () {
+      const ok = await uiConfirm({
+        title: '清空全部做题记录？',
+        message: '错题本、正确率、难度 / 题型统计与全部成绩历史都会被清空；题目标注与笔记保留。此操作不可撤销。',
+        confirmLabel: '清空做题记录',
+        cancelLabel: '取消',
+        tone: 'danger'
+      });
+      if (!ok) return;
       S.progress = {}; S.sessions = []; S.result = null;
       saveLS(LS.progress, S.progress); saveLS(LS.sessions, S.sessions);
       toast('做题记录已清空'); render();
     },
-    'clear-notes': function () {
-      if (!confirm('确定清空你写的所有速记、补充说明和题目标记吗？（做题记录保留；内置补充会恢复显示）')) return;
+    'clear-notes': async function () {
+      const ok = await uiConfirm({
+        title: '清空我的标注与补充？',
+        message: '所有速记、补充说明和题目标记都会被清空；做题记录保留，内置补充会恢复显示。此操作不可撤销。',
+        confirmLabel: '清空标注与补充',
+        cancelLabel: '取消',
+        tone: 'danger'
+      });
+      if (!ok) return;
       S.localNotes = {}; S.marks = {};
       saveLS(LS.notes, S.localNotes); saveLS(LS.marks, S.marks);
       toast('标注与补充已清空'); render();
     },
-    'del-user-bank': function (el) {
+    'del-user-bank': async function (el) {
       const idx = parseInt(el.dataset.idx, 10);
       const b = S.userBanks[idx]; if (!b) return;
-      if (!confirm('确定移除导入的题库“' + b.name + '”吗？（做题记录和标注会保留在本地，重新导入同名题库可以恢复关联）')) return;
-      S.userBanks.splice(idx, 1);
+      const ok = await uiConfirm({
+        title: '移除导入的题库？',
+        subtitle: b.name,
+        message: '做题记录和标注会保留在本地，重新导入同名题库可以恢复关联。',
+        confirmLabel: '移除题库',
+        cancelLabel: '取消',
+        tone: 'danger'
+      });
+      if (!ok) return;
+      const cur = S.userBanks.find(function (x) { return x.name === b.name; });
+      if (!cur) return;
+      S.userBanks.splice(S.userBanks.indexOf(cur), 1);
       saveLS(LS.banks, S.userBanks);
       rebuildBanks();
       render();
@@ -4716,7 +5079,8 @@
     }
     if (t.id === 'vol-sfx' || t.id === 'vol-bgm') {
       const v = Math.max(0, Math.min(100, parseInt(t.value, 10) || 0));
-      t.style.setProperty('--pct', v + '%');
+      const wrap = t.closest && t.closest('.vol-wrap');
+      if (wrap) wrap.style.setProperty('--pct', v + '%');
       if (t.id === 'vol-sfx') S.settings.sfxVol = v / 100;
       else { S.settings.bgmVol = v / 100; applyBgm(); }
       saveLS(LS.settings, S.settings); sidebarSig = sidebarSignature();
@@ -4821,7 +5185,7 @@
     if (S.view !== 'quiz' || !S.quiz || S.quiz.manualPaused || modalOpen()) return;
     if (dx < 0) {
       if (S.quiz.exam) { if (S.quiz.index < S.quiz.items.length - 1) nextQuestionExam(); else toast('已是最后一题'); }
-      else nextQuestion();
+      else if (!nextQuestion()) toast('已是最后一题，按 Enter 提交后再完成');
     } else { prevQuestion(); }
   }, { passive: true });
   document.addEventListener('touchcancel', function () { touchSwipe = null; edgeSwipe = null; });
@@ -4932,6 +5296,7 @@
     if (key === 'ArrowRight') {
       e.preventDefault();
       if (quiz.exam) { if (quiz.index < quiz.items.length - 1) nextQuestionExam(); else toast('已是最后一题'); }
+      else if (quiz.index >= quiz.items.length - 1) toast(it.submitted ? '已是最后一题，按空格或 Enter 完成并查看结果' : '已是最后一题，按空格或 Enter 提交');
       else nextQuestion();
       return;
     }
@@ -5153,6 +5518,13 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 
-  // 暴露少量接口便于调试
-  window.__MTQ__ = { version: APP_VERSION, state: S };
+  // 暴露少量接口便于调试与回归测试
+  window.__MTQ__ = {
+    version: APP_VERSION,
+    state: S,
+    forecast: function (bank) {
+      const b = bank && Array.isArray(bank.questions) ? bank : ((bank && S.banks.find(function (x) { return x.id === bank; })) || currentBank());
+      return b ? examForecast(b) : null;
+    }
+  };
 })();
