@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.22.0';
+  const APP_VERSION = '0.23.0';
   const LS = {
     banks: 'mtq.banks.v1',
     progress: 'mtq.progress.v1',
@@ -3069,7 +3069,7 @@
       ['练习与模拟', '练习模式每题即时判分并显示解析；模拟模式交卷后统一判分。两种模式共用题目设置：抽题方式、题量、只刷题型、只刷难度、考试题型（按 6 : 2 : 2 比例）、只做未做题与选项乱序。开始练习时自动收起侧边栏，结束练习或交卷使用站内确认弹窗。'],
       ['题库与背题', '内置 ' + S.builtinBanks.length + ' 个题库共 ' + S.builtinBanks.reduce(function (a, b) { return a + b.questions.length; }, 0) + ' 题，可按章节、题型、难度、状态筛选；题目默认展示选项但不标答案，点「看答案」或开启「背题模式」才高亮答案与解析；还能用「题目设置」面板直接做当前筛选范围内的题目，也可导入自己的 .qbank.json 题库。'],
       ['错题与标注', '做错的题自动进入错题本，列表默认展示选项但不标答案，点「看答案」才显示答案与解析；支持单题重做与整组重做，重做前可设置只刷题型、题目乱序与选项乱序；每题可标记已掌握 / 重点 / 存疑，记录速记口诀、补充说明与逐选项辨析。'],
-      ['AI 解析', '一键复制题目与提示词，发给任意 AI 后粘贴回复自动识别保存；支持批量为每题生成简明解析、口诀和每个选项的单独辨析。'],
+      ['AI 解析', '一键复制题目与提示词，发给任意 AI 后粘贴回复自动识别保存（可点「识别并保存」，或直接点重点按钮「粘贴并保存」读取剪贴板）；支持批量为每题生成简明解析、口诀和每个选项的单独辨析。'],
       ['学习分析', '掌握分布、正确率、错因分布、题型正确率表（含题型短板诊断与「只练某题型」）、难度掌握表（难/中/易正确率、短板诊断，可只练某一难度）、章节掌握表、高频错题、成绩走势与考试成绩预测（已做按当前掌握、未做按首次作答正确率并按难度 / 题型加权推算）；并按学习时长、正确率与掌握度给出对应的鼓励。'],
       ['多端体验', '桌面端支持键盘快捷键与全屏答题，手机端支持左右滑动切题；深色模式默认跟随系统；暂停、连续答对与小测验结束都有对应的动画与鼓励。'],
       ['备份与云同步', '可导出 / 导入完整备份并支持撤销导入；连接 GitHub 私密 Gist 后可在电脑和手机之间同步进度（token 只保存在本机）。'],
@@ -3454,7 +3454,9 @@
     const noNote = bank ? eligibleQuestions(bank).filter(function (q) { return !hasExplanation(q); }) : [];
     const wrongNoNote = bank ? wrongList(bank, true).filter(function (q) { return !hasExplanation(q); }) : [];
     const promptPreview = list.length && list.length <= 30 ? buildAiPrompt(list, bank) : '';
-    let html = '<div class="modal-mask" data-act="modal-mask"><div class="modal ai-modal" role="dialog" aria-modal="true">'
+    // 切换题目范围时原地重绘，不重播弹窗入场动画
+    const reopening = !!document.querySelector('#modal-root .ai-modal');
+    let html = '<div class="modal-mask' + (reopening ? ' no-anim' : '') + '" data-act="modal-mask"><div class="modal ai-modal" role="dialog" aria-modal="true">'
       + '<h3>AI 生成解析与口诀</h3>'
       + '<div class="modal-sub">复制提示词发给 AI，再把回复粘贴到这里保存。</div>';
     if (single) {
@@ -3462,9 +3464,9 @@
     } else {
       const wrongScope = aiModalMode === 'wrong' || aiModalMode === 'wrongPending' || aiModalMode === 'wrongNoNote';
       const scopeHtml = wrongScope
-        ? '<label><input type="radio" name="ai-scope" value="wrong" ' + (aiModalMode === 'wrong' ? 'checked' : '') + '>错题本全部（' + wrongAll.length + ' 题）</label>'
+        ? '<label><input type="radio" name="ai-scope" value="wrongNoNote" ' + (aiModalMode === 'wrongNoNote' ? 'checked' : '') + '>未填写解析（' + wrongNoNote.length + ' 题）</label>'
           + '<label><input type="radio" name="ai-scope" value="wrongPending" ' + (aiModalMode === 'wrongPending' ? 'checked' : '') + '>仅待订正（' + wrongPending.length + ' 题）</label>'
-          + '<label><input type="radio" name="ai-scope" value="wrongNoNote" ' + (aiModalMode === 'wrongNoNote' ? 'checked' : '') + '>未填写解析（' + wrongNoNote.length + ' 题）</label>'
+          + '<label><input type="radio" name="ai-scope" value="wrong" ' + (aiModalMode === 'wrong' ? 'checked' : '') + '>错题本全部（' + wrongAll.length + ' 题）</label>'
         : '<label><input type="radio" name="ai-scope" value="filtered" ' + (aiModalMode === 'filtered' ? 'checked' : '') + '>当前筛选结果（' + filtered.length + ' 题）</label>'
           + '<label><input type="radio" name="ai-scope" value="noNote" ' + (aiModalMode === 'noNote' ? 'checked' : '') + '>未填写解析（' + noNote.length + ' 题）</label>'
           + '<label><input type="radio" name="ai-scope" value="all" ' + (aiModalMode === 'all' ? 'checked' : '') + '>整个题库（' + all.length + ' 题）</label>';
@@ -3479,7 +3481,8 @@
       + '<textarea class="input ai-result" id="ai-result-input" rows="9" placeholder="例：JSON 数组，qid 必填，note / mnemonic / options 按需填写"></textarea></div>'
       + '<div class="m-actions"><span class="muted" id="ai-modal-count" style="font-size:12px;margin-right:auto">' + (list.length ? '共 ' + list.length + ' 题' : '没有可用的题目') + '</span>'
       + '<button class="btn" data-act="modal-close">关闭</button>'
-      + '<button class="btn primary" data-act="ai-save">识别并保存</button></div>'
+      + '<button class="btn" data-act="ai-save">识别并保存</button>'
+      + '<button class="btn primary ai-paste-save" data-act="ai-paste-save" title="读取剪贴板中的 AI 回复并直接识别保存">粘贴并保存</button></div>'
       + '</div></div>';
     $('#modal-root').innerHTML = html;
   }
@@ -3674,6 +3677,47 @@
       ? ('已保存 ' + saved + ' 条解析' + (usedFallback ? '（单题模式已按当前题目保存）' : '') + (missed.length ? '；' + missed.length + ' 条未匹配到题目' : '') + '，页面已显示在「补充知识」')
       : ('未保存：' + missed.length + ' 条题目ID 不在当前题库中（' + missed.slice(0, 2).join('、') + '）'));
     render();
+  }
+
+  let aiPasteBusy = false;
+  // 粘贴并保存：直接读取系统剪贴板中的 AI 回复，填进输入框后复用识别保存逻辑
+  async function pasteAndSaveAiResult() {
+    const box = $('#ai-result-input'); if (!box || aiPasteBusy) return;
+    aiPasteBusy = true;
+    const btn = document.querySelector('.ai-paste-save');
+    if (btn) btn.disabled = true;
+    try {
+      let text = '';
+      let readOk = false;
+      if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+        try {
+          const v = await navigator.clipboard.readText();
+          text = v === null || v === undefined ? '' : String(v);
+          readOk = true;
+        } catch (e) { readOk = false; }
+      }
+      if (!readOk) {
+        // 部分本地文件环境不支持 Clipboard API，退回 execCommand('paste')
+        box.focus();
+        let ok = false;
+        try { ok = document.execCommand('paste'); } catch (e) { ok = false; }
+        if (ok) { text = box.value; readOk = true; }
+      }
+      if (!readOk) {
+        toast('无法读取剪贴板：请点上方输入框按 Ctrl+V 粘贴，或允许浏览器剪贴板权限');
+        return;
+      }
+      if (!text || !text.trim()) {
+        toast('剪贴板里没有文字，请先复制 AI 的回复');
+        return;
+      }
+      box.value = text;
+      saveAiResultFromModal();
+    } finally {
+      aiPasteBusy = false;
+      const b = document.querySelector('.ai-paste-save');
+      if (b) b.disabled = false;
+    }
   }
 
   async function switchBank(val) {
@@ -4797,6 +4841,7 @@
       });
     },
     'ai-save': function () { saveAiResultFromModal(); },
+    'ai-paste-save': function () { pasteAndSaveAiResult(); },
     'modal-close': function () { keyCapture = null; closeModal(); },
     'confirm-ok': function () { closeModal(true); },
     'confirm-cancel': function () { closeModal(false); },
@@ -5440,7 +5485,13 @@
   function boot() {
     const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const savedSettings = loadLS(LS.settings, {});
-    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false, diffFilter: [], typeFilter: [], wrongTypeFilter: [], wrongDiffFilter: [], wrongShuffleQuestions: false, keyBindings: Object.assign({}, DEFAULT_KEYMAP), bankPracticeKind: 'random', bankPracticeCount: '20', syncIntervalMin: 10 }, isPlainObject(savedSettings) ? savedSettings : {});
+    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false, diffFilter: [], typeFilter: [], wrongTypeFilter: [], wrongDiffFilter: [], wrongShuffleQuestions: true, wrongShuffleDefault: 'on', keyBindings: Object.assign({}, DEFAULT_KEYMAP), bankPracticeKind: 'random', bankPracticeCount: '20', syncIntervalMin: 10 }, isPlainObject(savedSettings) ? savedSettings : {});
+    // v0.23.0：错题本「题目乱序」默认改为开启。旧版已保存的设置迁移一次；之后用户手动关闭仍会保留
+    if (isPlainObject(savedSettings) && Object.keys(savedSettings).length && savedSettings.wrongShuffleDefault !== 'on') {
+      S.settings.wrongShuffleQuestions = true;
+      S.settings.wrongShuffleDefault = 'on';
+      saveLS(LS.settings, S.settings);
+    }
     if (['light', 'dark', 'system'].indexOf(S.settings.theme) < 0) S.settings.theme = 'system';
     if (['random', 'seq'].indexOf(S.settings.randomKind) < 0) S.settings.randomKind = 'random';
     if (SYNC_INTERVALS.indexOf(Number(S.settings.syncIntervalMin)) < 0) S.settings.syncIntervalMin = 10;
@@ -5459,7 +5510,7 @@
     S.settings.examMix = !!S.settings.examMix;
     S.settings.skipDone = !!S.settings.skipDone;
     S.settings.shuffleOptions = !!S.settings.shuffleOptions;
-    S.settings.wrongShuffleQuestions = S.settings.wrongShuffleQuestions === true;
+    S.settings.wrongShuffleQuestions = S.settings.wrongShuffleQuestions !== false;
     S.settings.keyBindings = normKeyBindings(S.settings.keyBindings);
     if (['random', 'seq'].indexOf(S.settings.bankPracticeKind) < 0) S.settings.bankPracticeKind = 'random';
     if (['10', '20', '30', '50', '100', 'all'].indexOf(S.settings.bankPracticeCount) < 0) S.settings.bankPracticeCount = '20';
