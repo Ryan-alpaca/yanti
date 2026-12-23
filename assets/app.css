@@ -850,7 +850,15 @@ html[data-fx="off"] .side-resizer, html[data-fx="off"] #sidebar-fab { transition
 .qs-toggle.is-disabled { opacity: .45; }
 .set-sub { display: inline-block; margin-left: 4px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 @media (max-width: 900px) { .qs-toggles { grid-template-columns: 1fr; gap: 2px; } }
+.qs-toggles.qs-toggles-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 900px) { .qs-toggles.qs-toggles-2 { grid-template-columns: 1fr; } }
 @media (max-width: 420px) { .qs-label { width: 52px; } .seg-pill { padding: 5px 9px; } }
+/* 错题本题目设置面板与选项列表（题库页 / 错题本共用：默认浅底展示选项，看答案后才高亮正确项） */
+.wrong-settings { margin-bottom: 4px; }
+.wrong-settings .card-title .hint { white-space: normal; }
+.bank-item .review-opts { margin: 0 0 8px; }
+.bank-item .review-opts .review-opt { padding: 4px 9px; background: var(--surface-2); }
+.bank-item .review-opts .review-opt.right { background: var(--ok-soft); color: var(--ok); }
 
 /* ---------- 深色模式：同一行三态滑块 ---------- */
 .theme-row { gap: 4px; padding-left: 2px; padding-right: 2px; }
