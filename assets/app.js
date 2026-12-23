@@ -20,6 +20,19 @@
   const DIFF_ORDER = ['难', '中', '易', '未标注'];
   const DIFF_WORD = { '难': '难题', '中': '中等题', '易': '容易题' };
   const ERROR_TAGS = ['概念不清', '记忆混淆', '审题失误', '漏选/多选', '粗心', '蒙的'];
+  // 答题页可自定义快捷键（均为单个字符，保存为小写；判断题复用选项 A / C = 正确、B / D = 错误）
+  const DEFAULT_KEYMAP = { optA: 'k', optB: 'l', optC: ';', optD: "'", submit: '5', pause: 'p', bgm: 'm' };
+  // 100 题模拟考试（模拟模式 + 题量 100）限时 30 分钟，页面计时器显示倒计时
+  const MOCK_EXAM_LIMIT_MS = 30 * 60 * 1000;
+  const KEYMAP_ITEMS = [
+    ['optA', '选项 A', '选择题选择 A；判断题中与选项 C 一起表示「正确」'],
+    ['optB', '选项 B', '选择题选择 B；判断题中与选项 D 一起表示「错误」'],
+    ['optC', '选项 C', '选择题选择 C；判断题中与选项 A 一起表示「正确」'],
+    ['optD', '选项 D', '选择题选择 D；判断题中与选项 B 一起表示「错误」'],
+    ['submit', '提交 / 下一题', '提交当前题；已提交后再按进入下一题（Enter 固定可用）'],
+    ['pause', '暂停 / 继续', '暂停时停表并隐藏题目（Esc 固定可用）'],
+    ['bgm', '背景音乐', '开关 BGM']
+  ];
   const LETTERS = 'ABCDEFGH';
 
   const BUILTIN_NOTES = (typeof window !== 'undefined' && window.__BUILTIN_ANNOTATIONS__) || {};
@@ -896,13 +909,44 @@
     const base = typeof quiz.activeMs === 'number' ? quiz.activeMs : 0;
     return base + (quiz.activeSince ? Math.max(0, (now === undefined ? Date.now() : now) - quiz.activeSince) : 0);
   }
+  // 限时考试的时限（毫秒）：0 表示不限时（普通练习 / 非 100 题模拟）
+  function quizTimeLimitMs(quiz) {
+    if (!quiz) return 0;
+    if (typeof quiz.timeLimitMs === 'number' && quiz.timeLimitMs > 0) return quiz.timeLimitMs;
+    // 兼容旧数据：模拟模式 + 百题卷（isMock 且题量 ≥ 100）
+    return (quiz.exam && quiz.isMock && quiz.items && quiz.items.length >= 100) ? MOCK_EXAM_LIMIT_MS : 0;
+  }
+  function quizRemainingMs(quiz, now) {
+    const limit = quizTimeLimitMs(quiz);
+    if (!limit) return 0;
+    return Math.max(0, limit - quizElapsedMs(quiz, now));
+  }
+  // 答题页计时器文字：限时考试显示剩余倒计时，其它显示已用时长
+  function quizClockText(quiz, now) {
+    return quizTimeLimitMs(quiz) ? fmtDuration(quizRemainingMs(quiz, now)) : fmtDuration(quizElapsedMs(quiz, now));
+  }
+  function quizClockLow(quiz, now) {
+    const limit = quizTimeLimitMs(quiz);
+    return !!limit && quizRemainingMs(quiz, now) <= 5 * 60 * 1000;
+  }
+  let autoSubmittingExam = false;
+  function checkMockExamTimeout() {
+    const quiz = S.quiz;
+    if (!quiz || !quiz.exam || quiz.manualPaused || autoSubmittingExam) return;
+    if (!quizTimeLimitMs(quiz) || quizRemainingMs(quiz) > 0) return;
+    autoSubmittingExam = true;
+    try {
+      finishQuiz();
+      toast('考试时间到，已自动交卷');
+    } finally { autoSubmittingExam = false; }
+  }
   function pauseQuizTimer() {
     const quiz = S.quiz; if (!quiz || !quiz.activeSince) return;
     touchElapsed();
     quiz.activeSince = null;
     saveQuiz();
     const el = document.getElementById('quiz-clock');
-    if (el) el.textContent = fmtDuration(quizElapsedMs(quiz));
+    if (el) { el.textContent = quizClockText(quiz); el.classList.toggle('is-low', quizClockLow(quiz)); }
   }
   // 只有“在答题页、未手动暂停、页面可见、且没有弹窗挡住”时才累计计时
   function quizTimerAllowed() {
@@ -914,7 +958,7 @@
     quiz.activeSince = Date.now();
     saveQuiz();
     const el = document.getElementById('quiz-clock');
-    if (el) el.textContent = fmtDuration(quizElapsedMs(quiz));
+    if (el) { el.textContent = quizClockText(quiz); el.classList.toggle('is-low', quizClockLow(quiz)); }
   }
   // 在每次 render / 弹窗开关 / 焦点与可见性变化时对齐计时器状态：
   // 离开答题页（切到总览、错题本、结果页等）即使网页仍有焦点也自动暂停，回到答题页再自动继续。
@@ -936,6 +980,7 @@
       id: 's' + Date.now().toString(36),
       bankId: bank.id, mode: opts.mode || 'practice', title: opts.title || '练习', exam: !!opts.exam,
       createdAt: Date.now(), activeSince: Date.now(), activeMs: 0, index: 0, isMock: !!opts.isMock, sequential: !!opts.sequential, manualPaused: false,
+      timeLimitMs: (typeof opts.timeLimitMs === 'number' && opts.timeLimitMs > 0) ? opts.timeLimitMs : 0,
       streak: { good: 0, bad: 0 },
       items: qids.map(function (qid) {
         const ent = S.qmap.get(qid), qq = ent ? ent.q : null;
@@ -997,9 +1042,10 @@
     const typeF = normTypeList(S.settings.typeFilter);
     // 考试题型按 6 : 2 : 2 固定比例抽三种题型，与「只刷题型」互斥：选了具体题型时不再按考试比例抽
     const examMix = !!S.settings.examMix && !typeF.length;
-    // 只有考试题型模式不允许「全部」（固定比例抽题）；其它模式「全部」= 当前筛选下所有可用题
+    // 只有考试题型模式不允许「全部」（固定比例抽题，需要目标题量）：异常组合（如旧备份里 examMix + all）回退为 100 题
+    // 其它模式「全部」= 当前筛选下所有可用题
     const rawCount = S.settings.randomCount || '20';
-    const count = (examMix && rawCount === 'all') ? '20' : rawCount;
+    const count = (examMix && rawCount === 'all') ? '100' : rawCount;
     if (diffF.length) pool = pool.filter(function (q) { return matchDiffFilter(q, diffF); });
     if (typeF.length) pool = pool.filter(function (q) { return matchTypeFilter(q, typeF); });
     if (!pool.length && (diffF.length || typeF.length)) {
@@ -1030,6 +1076,8 @@
     }
     if (!picked.length) { toast(skip ? '没有未做过的题了，可关闭「只做未做题」' : '没有符合条件的题目'); return; }
     const isMock = count === '100' || examMix;
+    // 100 题模拟考试限时 30 分钟（练习模式的百题测验不限时）
+    const timeLimitMs = (exam && count === '100') ? MOCK_EXAM_LIMIT_MS : 0;
     const base = examMix ? (exam ? '模拟考试' : '考试题型练习')
       : (exam ? '模拟考试' : (isMock ? '百题测验' : '随机练习'));
     startQuiz({
@@ -1037,7 +1085,8 @@
       title: base + (typeF.length ? ' · ' + typeF.map(function (t) { return TYPE_LABEL[t]; }).join('、') : '') + '（' + picked.length + ' 题）',
       qids: picked.map(function (q) { return q.qid; }),
       exam: exam,
-      isMock: isMock
+      isMock: isMock,
+      timeLimitMs: timeLimitMs
     });
   }
   // 错题重做：未显式传 qids 时按「错题本题目设置」取题（范围 + 题型筛选 + 题目乱序）
@@ -1785,7 +1834,6 @@
       + themeRow()
       + volRow('sfx', '音效音量', Math.round((S.settings.sfxVol === undefined ? 1 : S.settings.sfxVol) * 100))
       + volRow('bgm', 'BGM 音量', Math.round((S.settings.bgmVol === undefined ? 0.6 : S.settings.bgmVol) * 100))
-      + '<button class="btn sm shortcut-btn" data-act="open-shortcuts" title="快捷键与快捷设置（按 ?）">快捷键与设置（?）</button>'
       + '<div class="ver">v' + APP_VERSION + ' · 离线可用</div>'
       + '</div>';
     sb.innerHTML = html;
@@ -2015,8 +2063,12 @@
       ? '<button class="btn sm" data-act="prev-q" ' + (quiz.index === 0 ? 'disabled' : '') + '>上一题</button>'
         + '<button class="btn sm" data-act="next-q-exam" ' + (quiz.index === n - 1 ? 'disabled' : '') + '>下一题</button>'
       : '';
-    const fsBtn = '<button class="btn sm quiz-fs" id="fs-btn" data-act="toggle-fullscreen" title="全屏" aria-label="全屏">'
-      + '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span id="fs-label">全屏</span></button>';
+    // 悬浮按钮（仅做题页显示；手机端隐藏）：右上角全屏、右下角快捷键设置
+    const floatBtns = '<button class="float-icon-btn float-fs" id="fs-btn" data-act="toggle-fullscreen" title="全屏" aria-label="全屏">'
+      + '<svg class="ico-expand" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>'
+      + '<svg class="ico-compress" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button>'
+      + '<button class="float-icon-btn float-shortcuts" data-act="open-shortcuts" title="快捷键设置（?）" aria-label="快捷键设置">'
+      + '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.6"/><path d="M6 10h.01M9.3 10h.01M12.6 10h.01M15.9 10h.01M19 10h-.01M8 14h8"/></svg></button>';
     const pauseBtn = '<button class="btn quiz-util" data-act="toggle-pause">'
       + '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paused ? '<path d="M8 5l11 7-11 7z"/>' : '<path d="M8 5v14M16 5v14"/>') + '</svg><span>' + (paused ? '继续' : '暂停') + '</span></button>';
     const finishBtn = quiz.exam
@@ -2026,14 +2078,14 @@
     return '<div class="main-inner"><div class="quiz-wrap">'
       + '<div class="quiz-top"><span class="q-title">' + esc(quiz.title) + '</span>'
       + '<span class="q-pos" id="quiz-pos">' + (quiz.index + 1) + ' / ' + n + '</span>'
-      + '<span class="quiz-clock" id="quiz-clock">' + fmtDuration(quizElapsedMs(quiz)) + '</span>'
+      + '<span class="quiz-clock' + (quizClockLow(quiz) ? ' is-low' : '') + '" id="quiz-clock" title="' + (quizTimeLimitMs(quiz) ? '剩余时间（限时 30 分钟）' : '已用时间') + '">' + quizClockText(quiz) + '</span>'
       + '<span class="spacer"></span>'
-      + '<div class="quiz-ctrls">' + examNav + fsBtn + pauseBtn + finishBtn + '</div></div>'
+      + '<div class="quiz-ctrls">' + examNav + pauseBtn + finishBtn + '</div></div>'
       + '<div class="qcard' + (paused ? ' is-paused' : '') + '" id="qcard">' + (paused ? pausedCardHTML() : quizCardHTML()) + '</div>'
       + (paused ? '' : '<div class="row" style="margin-top:14px">'
         + '<button class="btn sheet-btn" id="sheet-toggle" data-act="toggle-sheet">答题卡 · ' + answeredCount() + ' / ' + n + '</button>'
         + '</div>' + sheetPanel)
-      + '</div></div>';
+      + '</div></div>' + floatBtns;
   }
 
   // ---------------------------------------------------------------------------
@@ -2453,6 +2505,112 @@
     });
   }
 
+  // 题库页筛选下拉（自定义样式，与侧边栏题库菜单一致）
+  function bankFilterOptions(bank) {
+    const cats = Array.from(new Set(bank.questions.map(function (q) { return q.category; }).filter(function (c) { return c && c !== '未分类'; }))).sort(function (a, b) { return chapterNo(a) - chapterNo(b); });
+    const types = TYPE_ORDER.filter(function (t) { return bank.questions.some(function (q) { return q.type === t; }); });
+    const diffs = ['难', '中', '易'].filter(function (d) { return bank.questions.some(function (q) { return q.difficulty === d; }); });
+    return {
+      cat: cats.length ? [{ v: '', l: '全部章节' }].concat(cats.map(function (c) { return { v: c, l: c }; })) : null,
+      type: [{ v: '', l: '全部题型' }].concat(types.map(function (t) { return { v: t, l: TYPE_LABEL[t] }; })),
+      diff: diffs.length ? [{ v: '', l: '全部难度' }].concat(diffs.map(function (d) { return { v: d, l: d + '度' }; })) : null,
+      mark: [
+        { v: '', l: '全部状态' }, { v: 'wrong', l: '错题（未掌握）' }, { v: 'unseen', l: '未做' },
+        { v: 'mastered', l: '已掌握' }, { v: 'star', l: '重点' }, { v: 'unsure', l: '存疑' }
+      ]
+    };
+  }
+  function bankDropHTML(key, label, value, options) {
+    const cur = options.find(function (o) { return o.v === value; }) || options[0];
+    return '<div class="fdrop fdrop-' + key + '" data-drop="' + key + '">'
+      + '<button class="fdrop-btn" data-act="toggle-bank-filter" data-key="' + key + '" aria-haspopup="listbox" aria-expanded="false" aria-label="' + esc(label) + '">'
+      + '<span class="fdrop-name">' + esc(cur.l) + '</span>'
+      + '<svg class="bm-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>'
+      + '<div class="fdrop-list" role="listbox" aria-label="' + esc(label) + '">'
+      + options.map(function (o, i) {
+        const active = o.v === value;
+        return '<button class="fdrop-item' + (active ? ' active' : '') + '" role="option" aria-selected="' + (active ? 'true' : 'false') + '" style="--i:' + i + '" data-act="pick-bank-filter" data-key="' + key + '" data-val="' + esc(o.v) + '">'
+          + '<span class="fdrop-item-label">' + esc(o.l) + '</span>'
+          + (active ? '<svg class="bmi-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>' : '')
+          + '</button>';
+      }).join('')
+      + '</div></div>';
+  }
+  function closeBankDrops() {
+    let closed = false;
+    document.querySelectorAll('.fdrop.open').forEach(function (el) {
+      el.classList.remove('open');
+      const btn = el.querySelector('.fdrop-btn');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+      closed = true;
+    });
+    return closed;
+  }
+
+  // 「做当前筛选范围的题目」：按题目设置从当前筛选结果里取题
+  function bankPracticePool(bank) {
+    let list = filteredBankQuestions(bank);
+    if (S.settings.skipDone) list = list.filter(function (q) { const p = pget(q.qid); return !p || !p.attempts; });
+    return list;
+  }
+  function bankPracticeState(bank) {
+    const kind = S.settings.bankPracticeKind === 'seq' ? 'seq' : 'random';
+    const count = ['10', '20', '30', '50', '100', 'all'].indexOf(S.settings.bankPracticeCount) >= 0 ? S.settings.bankPracticeCount : '20';
+    const pool = bankPracticePool(bank);
+    const total = filteredBankQuestions(bank).length;
+    return { kind: kind, count: count, pool: pool, total: total };
+  }
+  function syncBankPracticeDom() {
+    const box = document.getElementById('bank-practice-settings'); if (!box) return;
+    const bank = currentBank(); if (!bank) return;
+    const st = bankPracticeState(bank);
+    box.querySelectorAll('[data-act="set-opt"][data-key="bankPracticeKind"]').forEach(function (b) {
+      const on = b.dataset.val === st.kind;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    box.querySelectorAll('[data-act="set-opt"][data-key="bankPracticeCount"]').forEach(function (b) {
+      const on = b.dataset.val === st.count;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.disabled = st.kind === 'seq';
+      if (b.disabled) b.classList.remove('on');
+    });
+    const cRow = document.getElementById('bank-qs-count-row');
+    if (cRow) cRow.classList.toggle('is-disabled', st.kind === 'seq');
+    const btn = document.getElementById('bank-practice-start');
+    if (btn) {
+      btn.disabled = !st.pool.length;
+      btn.textContent = '开始练习（' + st.pool.length + ' 题）';
+    }
+    const hint = document.getElementById('bank-practice-hint');
+    if (hint) hint.textContent = '当前筛选 ' + st.total + ' 题' + (S.settings.skipDone ? ' · 去掉做过的后 ' + st.pool.length + ' 题' : '');
+  }
+  function startBankFilteredQuiz() {
+    const bank = currentBank(); if (!bank) return;
+    const st = bankPracticeState(bank);
+    let pool = st.pool;
+    if (!pool.length) { toast(S.settings.skipDone ? '当前筛选范围内没有未做过的题了，可关闭「只做未做题」' : '当前筛选范围内没有可练习的题目'); return; }
+    let picked;
+    if (st.kind === 'seq') {
+      picked = pool.slice();
+    } else {
+      const sh = shuffle(pool.slice());
+      const n = st.count === 'all' ? sh.length : Math.min(parseInt(st.count, 10) || 20, sh.length);
+      picked = sh.slice(0, n).map(function (q, i) { return { q: q, i: i }; }).sort(function (a, b) {
+        const ta = TYPE_ORDER.indexOf(a.q.type), tb = TYPE_ORDER.indexOf(b.q.type);
+        return (ta < 0 ? 99 : ta) - (tb < 0 ? 99 : tb) || a.i - b.i;
+      }).map(function (o) { return o.q; });
+    }
+    if (!picked.length) { toast('当前筛选范围内没有可练习的题目'); return; }
+    startQuiz({
+      mode: 'practice',
+      title: '筛选结果练习（' + picked.length + ' 题）',
+      qids: picked.map(function (q) { return q.qid; }),
+      sequential: st.kind === 'seq'
+    });
+  }
+
   function bankItemHTML(q) {
     const note = getNote(q.qid);
     const usedNote = !!(note.mnemonic || note.note || Object.keys(note.options).some(function (k) { return note.options[k]; }));
@@ -2518,25 +2676,48 @@
     const list = filteredBankQuestions(bank);
     const cnt = document.getElementById('bank-count');
     if (cnt) cnt.textContent = '筛选结果 ' + list.length + ' / ' + bank.questions.length + ' 题';
+    syncBankPracticeDom();
   }
 
   function viewBank() {
     const bank = currentBank();
     if (!bank) return viewEmpty();
-    const cats = Array.from(new Set(bank.questions.map(function (q) { return q.category; }).filter(function (c) { return c && c !== '未分类'; }))).sort(function (a, b) { return chapterNo(a) - chapterNo(b); });
     const f = S.bankFilter;
+    const opts = bankFilterOptions(bank);
+    const bp = bankPracticeState(bank);
+    const pill = function (key, val, label, on, disabled) {
+      return '<button class="seg-pill' + (on ? ' on' : '') + '" data-act="set-opt" data-key="' + key + '" data-val="' + val + '" aria-pressed="' + (on ? 'true' : 'false') + '" ' + (disabled ? 'disabled' : '') + '>' + label + '</button>';
+    };
     let html = '<div class="main-inner"><div class="page-head"><div><h1>题库与标注</h1>'
       + '<p class="sub">' + esc(bank.name) + ' · 共 ' + bank.questions.length + ' 题' + (bank.skipped ? '（跳过 ' + bank.skipped + ' 道无法解析的题）' : '') + '</p></div></div>';
     html += '<div class="filter-bar">'
       + '<input class="input" id="bank-search" type="search" placeholder="搜索题干或选项…" aria-label="搜索题干或选项" value="' + esc(f.q) + '">'
-      + (cats.length ? '<select class="select" id="bank-cat" aria-label="按章节筛选"><option value="">全部章节</option>' + cats.map(function (c) { return '<option value="' + esc(c) + '" ' + (f.cat === c ? 'selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' : '')
-      + '<select class="select" id="bank-type" aria-label="按题型筛选"><option value="">全部题型</option>' + TYPE_ORDER.filter(function (t) { return bank.questions.some(function (q) { return q.type === t; }); }).map(function (t) { return '<option value="' + t + '" ' + (f.type === t ? 'selected' : '') + '>' + TYPE_LABEL[t] + '</option>'; }).join('') + '</select>'
-      + (bank.questions.some(function (q) { return q.difficulty; }) ? '<select class="select" id="bank-diff" aria-label="按难易度筛选"><option value="">全部难度</option>' + ['难', '中', '易'].filter(function (d) { return bank.questions.some(function (q) { return q.difficulty === d; }); }).map(function (d) { return '<option value="' + d + '" ' + (f.diff === d ? 'selected' : '') + '>' + d + '度</option>'; }).join('') + '</select>' : '')
-      + '<select class="select" id="bank-mark" aria-label="按状态筛选"><option value="">全部状态</option><option value="wrong" ' + (f.mark === 'wrong' ? 'selected' : '') + '>错题（未掌握）</option><option value="unseen" ' + (f.mark === 'unseen' ? 'selected' : '') + '>未做</option><option value="mastered" ' + (f.mark === 'mastered' ? 'selected' : '') + '>已掌握</option><option value="star" ' + (f.mark === 'star' ? 'selected' : '') + '>重点</option><option value="unsure" ' + (f.mark === 'unsure' ? 'selected' : '') + '>存疑</option></select>'
+      + (opts.cat ? bankDropHTML('cat', '按章节筛选', f.cat, opts.cat) : '')
+      + bankDropHTML('type', '按题型筛选', f.type, opts.type)
+      + (opts.diff ? bankDropHTML('diff', '按难易度筛选', f.diff, opts.diff) : '')
+      + bankDropHTML('mark', '按状态筛选', f.mark, opts.mark)
       + '<button class="btn sm ' + (S.bankShowAll ? 'active-chip' : '') + '" data-act="bank-showall">背题模式：' + (S.bankShowAll ? '开' : '关') + '</button>'
       + '<button class="btn sm" data-act="ai-batch">AI 批量解析</button>'
       + '<span class="muted" id="bank-count" style="font-size:12.5px"></span>'
-      + '</div><div id="bank-list"></div></div>';
+      + '</div>';
+    html += '<div class="card start-settings bank-practice-card" id="bank-practice-settings">'
+      + '<div class="bank-practice-head"><div><h3 class="card-title">题目设置 <span class="hint" id="bank-practice-hint">当前筛选 ' + bp.total + ' 题' + (S.settings.skipDone ? ' · 去掉做过的后 ' + bp.pool.length + ' 题' : '') + '</span></h3>'
+      + '<p class="hint-text" style="margin:-6px 0 0">用于「做当前筛选范围的题目」，只影响下方筛选结果，不改变列表展示。</p></div>'
+      + '<button class="btn primary" id="bank-practice-start" data-act="start-bank-filtered" ' + (bp.pool.length ? '' : 'disabled') + '>开始练习（' + bp.pool.length + ' 题）</button></div>'
+      + '<div class="qs-row"><span class="qs-label">抽题方式</span><div class="seg-pills" role="group" aria-label="抽题方式">'
+      + pill('bankPracticeKind', 'random', '随机抽题', bp.kind !== 'seq', false)
+      + pill('bankPracticeKind', 'seq', '顺序练习', bp.kind === 'seq', false)
+      + '</div></div>'
+      + '<div class="qs-row' + (bp.kind === 'seq' ? ' is-disabled' : '') + '" id="bank-qs-count-row"><span class="qs-label">题量</span><div class="seg-pills" role="group" aria-label="题量">'
+      + [['10', '10 题'], ['20', '20 题'], ['30', '30 题'], ['50', '50 题'], ['100', '100 题'], ['all', '全部']].map(function (v) {
+        return pill('bankPracticeCount', v[0], v[1], v[0] === bp.count, bp.kind === 'seq');
+      }).join('')
+      + '</div></div>'
+      + '<div class="qs-toggles qs-toggles-2">'
+      + setRow('skip', '只做未做题', !!S.settings.skipDone, 'toggle-skipdone')
+      + setRow('shuffle', '选项乱序', !!S.settings.shuffleOptions, 'toggle-shuffle')
+      + '</div></div>';
+    html += '<div id="bank-list"></div></div>';
     // 首次渲染后填充列表
     setTimeout(renderBankList, 0);
     return html;
@@ -2604,7 +2785,7 @@
   function viewAbout() {
     const feats = [
       ['练习与模拟', '练习模式每题即时判分并显示解析；模拟模式交卷后统一判分。两种模式共用题目设置：抽题方式、题量、只刷题型、只刷难度、考试题型（按 6 : 2 : 2 比例）、只做未做题与选项乱序。'],
-      ['题库与背题', '内置 ' + S.builtinBanks.length + ' 个题库共 ' + S.builtinBanks.reduce(function (a, b) { return a + b.questions.length; }, 0) + ' 题，可按章节、题型、难度、状态筛选；题目默认展示选项但不标答案，点「看答案」或开启「背题模式」才高亮答案与解析，也可导入自己的 .qbank.json 题库。'],
+      ['题库与背题', '内置 ' + S.builtinBanks.length + ' 个题库共 ' + S.builtinBanks.reduce(function (a, b) { return a + b.questions.length; }, 0) + ' 题，可按章节、题型、难度、状态筛选；题目默认展示选项但不标答案，点「看答案」或开启「背题模式」才高亮答案与解析；还能用「题目设置」面板直接做当前筛选范围内的题目，也可导入自己的 .qbank.json 题库。'],
       ['错题与标注', '做错的题自动进入错题本，列表默认展示选项但不标答案，点「看答案」才显示答案与解析；支持单题重做与整组重做，重做前可设置只刷题型、题目乱序与选项乱序；每题可标记已掌握 / 重点 / 存疑，记录速记口诀、补充说明与逐选项辨析。'],
       ['AI 解析', '一键复制题目与提示词，发给任意 AI 后粘贴回复自动识别保存；支持批量为每题生成简明解析、口诀和每个选项的单独辨析。'],
       ['学习分析', '掌握分布、正确率、错因分布、题型正确率表（含题型短板诊断与「只练某题型」）、难度掌握表（难/中/易正确率、短板诊断，可只练某一难度）、章节掌握表、高频错题与成绩走势；并按学习时长、正确率与掌握度给出对应的鼓励。'],
@@ -2704,35 +2885,36 @@
     }).observe(root, { childList: true });
   }
   function closeModal() {
+    keyCapture = null;
     const r = $('#modal-root'); if (!r) return;
     r.innerHTML = '';
     syncQuizTimer();
   }
 
-  // 快捷键与快捷设置面板：按 ? 或点击侧边栏「快捷键与设置」打开
+  // 快捷键设置面板：按 ? 或点击侧边栏键盘图标打开；只管理答题页快捷键，可点击按键自定义
+  let keyCapture = null; // 正在等待用户按下新按键的动作名
+  function renderShortcutsModal() {
+    const km = keyBindings();
+    const rows = KEYMAP_ITEMS.map(function (it) {
+      const act = it[0], label = it[1], desc = it[2];
+      const capturing = keyCapture === act;
+      return '<div class="keymap-row' + (capturing ? ' capturing' : '') + '" data-action="' + act + '">'
+        + '<div class="keymap-info"><b>' + esc(label) + '</b><span>' + esc(desc) + '</span></div>'
+        + '<button class="keycap-btn' + (capturing ? ' capturing' : '') + '" data-act="bind-key" data-action="' + act + '" aria-label="设置「' + esc(label) + '」快捷键">'
+        + (capturing ? '按下按键…' : esc(keyLabel(km[act]))) + '</button></div>';
+    }).join('');
+    $('#modal-root').innerHTML = '<div class="modal-mask" data-act="modal-mask"><div class="modal shortcuts-modal" role="dialog" aria-modal="true" aria-label="快捷键设置">'
+      + '<h3>快捷键设置</h3>'
+      + '<div class="modal-sub">点击右侧按键后按下新键即可自定义（Esc 取消，冲突时自动互换）；只作用于答题页。</div>'
+      + '<div class="keymap-list">' + rows + '</div>'
+      + '<div class="keymap-fixed"><b>固定按键</b><span>Enter 提交 / 下一题；← → 切题；A–D、1–4 选择选项；Esc 暂停 / 关闭弹窗；? 打开本面板</span></div>'
+      + '<div class="m-actions"><button class="btn" data-act="reset-keymap">恢复默认</button><span class="spacer"></span><button class="btn primary" data-act="modal-close">关闭</button></div>'
+      + '</div></div>';
+  }
   function openShortcutsModal() {
     if (modalOpen()) return;
-    const rows = [
-      ['选择选项', 'A–D / 1–4 或 K L ; \' 选择 A–D；判断题：K、; = 正确，L、\' = 错误'],
-      ['提交 / 下一题', 'Enter 或 5 提交当前题；已提交后再按进入下一题'],
-      ['切换题目', '← → 上一题 / 下一题'],
-      ['暂停 / 继续', 'Esc 或 P（暂停时停表并隐藏题目）'],
-      ['背景音乐', 'M 开关 BGM'],
-      ['快捷键面板', '? 打开 / 关闭本面板；Esc 关闭']
-    ];
-    $('#modal-root').innerHTML = '<div class="modal-mask" data-act="modal-mask"><div class="modal shortcuts-modal" role="dialog" aria-modal="true" aria-label="快捷键与快捷设置">'
-      + '<h3>快捷键与快捷设置</h3>'
-      + '<div class="modal-sub">答题页常用快捷键，以及几项随手可调的开关。</div>'
-      + '<div class="intro-list">' + rows.map(function (it) {
-        return '<div class="intro-item"><b>' + esc(it[0]) + '</b><span>' + esc(it[1]) + '</span></div>';
-      }).join('') + '</div>'
-      + '<div class="shortcut-settings">'
-      + setRow('sound', '音效', S.settings.sound !== false, 'toggle-sound')
-      + setRow('bgm', '背景音乐', !!S.settings.bgm, 'toggle-bgm')
-      + setRow('fx', '动效与彩带', S.settings.fx !== false, 'toggle-fx')
-      + '</div>'
-      + '<div class="m-actions"><button class="btn primary" data-act="modal-close">关闭</button></div>'
-      + '</div></div>';
+    keyCapture = null;
+    renderShortcutsModal();
   }
 
   // 首次进入答题页时的操作介绍：简洁、区分桌面 / 手机，默认勾选“不再显示”
@@ -2748,7 +2930,7 @@
     ] : [
       ['选择答案', '单选 / 判断点选即判分；多选点「提交答案」或按 Enter。'],
       ['键盘操作', 'A–D / 1–4 或 K L ; \' 选择 A–D（判断：K、; 选正确，L、\' 选错误）；Enter 或 5 提交 / 下一题；← → 切题。'],
-      ['暂停与音乐', '按 Esc 或 P 暂停 / 继续；按 M 开关背景音乐；按 ? 打开快捷键与快捷设置。'],
+      ['暂停与音乐', '按 Esc 或 P 暂停 / 继续；按 M 开关背景音乐；按 ? 打开快捷键设置（可自定义按键）。'],
       ['其他', '答题卡可跳题；顶部可全屏、暂停（停表）或结束练习。']
     ];
     pauseQuizTimer();
@@ -3520,6 +3702,7 @@
       exam: !!raw.exam, createdAt: toNum(raw.createdAt) || Date.now(),
       activeSince: null, activeMs: activeMs, index: index,
       isMock: !!raw.isMock, sequential: !!raw.sequential, manualPaused: !!raw.manualPaused,
+      timeLimitMs: (typeof raw.timeLimitMs === 'number' && isFinite(raw.timeLimitMs) && raw.timeLimitMs > 0) ? Math.min(raw.timeLimitMs, 6 * 3600 * 1000) : 0,
       streak: { good: toCount(raw.streak && raw.streak.good), bad: toCount(raw.streak && raw.streak.bad) },
       items: items
     };
@@ -3548,6 +3731,9 @@
     if (typeof raw.bgmVol === 'number' && isFinite(raw.bgmVol)) next.bgmVol = Math.max(0, Math.min(1, raw.bgmVol));
     if (typeof raw.sidebarW === 'number' && isFinite(raw.sidebarW)) next.sidebarW = Math.max(180, Math.min(460, Math.round(raw.sidebarW)));
     if (typeof raw.currentBank === 'string' && raw.currentBank) next.currentBank = raw.currentBank;
+    if (raw.keyBindings && typeof raw.keyBindings === 'object' && !Array.isArray(raw.keyBindings)) next.keyBindings = normKeyBindings(raw.keyBindings);
+    if (raw.bankPracticeKind === 'random' || raw.bankPracticeKind === 'seq') next.bankPracticeKind = raw.bankPracticeKind;
+    if (['10', '20', '30', '50', '100', 'all'].indexOf(raw.bankPracticeCount) >= 0) next.bankPracticeCount = raw.bankPracticeCount;
     S.settings = next;
   }
 
@@ -4092,12 +4278,12 @@
     },
     'toggle-skipdone': function () {
       S.settings.skipDone = !S.settings.skipDone;
-      saveLS(LS.settings, S.settings); updateSwitchDom('toggle-skipdone', !!S.settings.skipDone); syncStartSettingsDom(); sfx('tick');
+      saveLS(LS.settings, S.settings); updateSwitchDom('toggle-skipdone', !!S.settings.skipDone); syncStartSettingsDom(); syncBankPracticeDom(); sfx('tick');
     },
     'toggle-exam-mix': function (el) {
       if (el.disabled || S.settings.randomKind === 'seq' || normTypeList(S.settings.typeFilter).length) return;
       S.settings.examMix = !S.settings.examMix;
-      if (S.settings.examMix && S.settings.randomCount === 'all') S.settings.randomCount = '20';
+      if (S.settings.examMix && S.settings.randomCount === 'all') S.settings.randomCount = '100';
       saveLS(LS.settings, S.settings); syncStartSettingsDom(); sfx('tick');
     },
     'toggle-wrong-shuffle-q': function () {
@@ -4121,6 +4307,15 @@
     'set-opt': function (el) {
       if (el.disabled) return;
       const key = el.dataset.key, val = el.dataset.val;
+      if (key === 'bankPracticeKind' && (val === 'random' || val === 'seq')) {
+        S.settings.bankPracticeKind = val;
+        saveLS(LS.settings, S.settings); syncBankPracticeDom(); sfx('tick'); return;
+      }
+      if (key === 'bankPracticeCount' && ['10', '20', '30', '50', '100', 'all'].indexOf(val) >= 0) {
+        if (S.settings.bankPracticeKind === 'seq') return;
+        S.settings.bankPracticeCount = val;
+        saveLS(LS.settings, S.settings); syncBankPracticeDom(); sfx('tick'); return;
+      }
       if (key === 'randomKind' && (val === 'random' || val === 'seq')) S.settings.randomKind = val;
       else if (key === 'randomCount' && ['10', '20', '30', '50', '100', 'all'].indexOf(val) >= 0) {
         if (S.settings.randomKind === 'seq' || (S.settings.examMix && !normTypeList(S.settings.typeFilter).length && val === 'all')) return;
@@ -4204,8 +4399,21 @@
       });
     },
     'ai-save': function () { saveAiResultFromModal(); },
-    'modal-close': function () { closeModal(); },
+    'modal-close': function () { keyCapture = null; closeModal(); },
     'open-shortcuts': function () { openShortcutsModal(); },
+    'bind-key': function (el) {
+      const act = el.dataset.action;
+      if (!DEFAULT_KEYMAP[act]) return;
+      keyCapture = act;
+      renderShortcutsModal();
+    },
+    'reset-keymap': function () {
+      keyCapture = null;
+      S.settings.keyBindings = Object.assign({}, DEFAULT_KEYMAP);
+      saveLS(LS.settings, S.settings);
+      renderShortcutsModal();
+      toast('已恢复默认快捷键');
+    },
     'pick': function (el) { pickOption(el.dataset.letter); },
     'pick-judge': function (el) { pickJudgment(el.dataset.val === '1'); },
     'submit': function () { submitCurrent(); },
@@ -4247,6 +4455,22 @@
     },
     'bank-more': function () { S.bankLimit += 60; renderBankList(); },
     'bank-showall': function () { S.bankShowAll = !S.bankShowAll; render(); },
+    'toggle-bank-filter': function (el) {
+      const box = el.closest('.fdrop'); if (!box) return;
+      const willOpen = !box.classList.contains('open');
+      closeBankDrops();
+      if (willOpen) { box.classList.add('open'); el.setAttribute('aria-expanded', 'true'); }
+      sfx('tick');
+    },
+    'pick-bank-filter': function (el) {
+      const key = el.dataset.key, val = el.dataset.val || '';
+      if (['cat', 'type', 'diff', 'mark'].indexOf(key) < 0) return;
+      S.bankFilter[key] = val;
+      S.bankLimit = 60;
+      closeBankDrops();
+      render();
+    },
+    'start-bank-filtered': function () { startBankFilteredQuiz(); },
     'result-redo-wrong': function () {
       const r = S.result; if (!r) return;
       const qids = (r.detail || []).filter(function (d) { return d.correct !== true; }).map(function (d) { return d.qid; });
@@ -4368,6 +4592,7 @@
     // 只有直接点中遮罩本身才关闭弹窗；点弹窗内部（含 input / label）不触发
     if (e.target && e.target.classList && e.target.classList.contains('modal-mask')) { closeModal(); return; }
     if (bankMenuOpen() && !(e.target && e.target.closest && e.target.closest('.bank-menu'))) setBankMenuOpen(false);
+    if (!(e.target && e.target.closest && e.target.closest('.fdrop'))) closeBankDrops();
     const el = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!el) return;
     const act = el.dataset.act;
@@ -4442,16 +4667,26 @@
       return;
     }
     if (t.name === 'ai-scope') { aiModalMode = t.value; aiModalQid = null; renderAiModal(); return; }
-    if (t.id === 'bank-cat') { S.bankFilter.cat = t.value; S.bankLimit = 60; renderBankList(); return; }
-    if (t.id === 'bank-type') { S.bankFilter.type = t.value; S.bankLimit = 60; renderBankList(); return; }
-    if (t.id === 'bank-diff') { S.bankFilter.diff = t.value; S.bankLimit = 60; renderBankList(); return; }
-    if (t.id === 'bank-mark') { S.bankFilter.mark = t.value; S.bankLimit = 60; renderBankList(); return; }
     if (t.id === 'file-import') { handleImportFiles(t.files); t.value = ''; return; }
   });
 
   document.addEventListener('keydown', function (e) {
+    // 快捷键设置面板正在等待录入新按键：拦截所有按键
+    if (keyCapture) {
+      const act = keyCapture;
+      if (e.key === 'Escape') { e.preventDefault(); keyCapture = null; renderShortcutsModal(); return; }
+      if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Tab', 'Enter', 'Dead'].indexOf(e.key) >= 0) { e.preventDefault(); return; }
+      const ch = normKeyChar(e.key);
+      if (!ch) { e.preventDefault(); return; }
+      e.preventDefault();
+      setKeyBinding(act, ch);
+      keyCapture = null;
+      renderShortcutsModal();
+      return;
+    }
     if (e.key === 'Escape') {
       if (bankMenuOpen()) { setBankMenuOpen(false); return; }
+      if (closeBankDrops()) return;
       if (modalOpen()) { closeModal(); return; }
       // 答题页：Esc 暂停 / 继续（先让弹窗与题库菜单优先消费 Esc）
       if (S.view === 'quiz' && S.quiz) { e.preventDefault(); togglePause(); }
@@ -4539,14 +4774,38 @@
     saveLS(LS.settings, S.settings); applyBgm(); updateSwitchDom('toggle-bgm', !!S.settings.bgm); sidebarSig = sidebarSignature();
   }
 
-  // 自定义键位：K→A、L→B、;→C、'→D（兼容全角分号与弯引号）；未命中返回 -1
-  function hkLetterIndex(key) {
-    const k = String(key || '');
-    if (k === 'k' || k === 'K') return 0;
-    if (k === 'l' || k === 'L') return 1;
-    if (k === ';' || k === '；') return 2;
-    if (k === "'" || k === '‘' || k === '’') return 3;
-    return -1;
+  // 自定义快捷键归一：只接受单个字符（字母转小写），其它返回 ''
+  function normKeyChar(v) {
+    if (typeof v !== 'string') return '';
+    const k = v === ' ' ? ' ' : v.trim();
+    return k.length === 1 ? k.toLowerCase() : '';
+  }
+  function normKeyBindings(raw) {
+    const out = Object.assign({}, DEFAULT_KEYMAP);
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      Object.keys(DEFAULT_KEYMAP).forEach(function (k) {
+        const c = normKeyChar(raw[k]);
+        if (c) out[k] = c;
+      });
+    }
+    return out;
+  }
+  function keyBindings() { return normKeyBindings(S.settings && S.settings.keyBindings); }
+  function keyLabel(k) {
+    if (k === ' ') return '空格';
+    return k.length === 1 ? k.toUpperCase() : k;
+  }
+  function setKeyBinding(action, ch) {
+    if (!DEFAULT_KEYMAP[action]) return;
+    const km = keyBindings();
+    const prev = km[action];
+    if (prev === ch) return;
+    // 与其它动作冲突时互换按键，避免两个动作共用一个键
+    Object.keys(km).forEach(function (k) { if (k !== action && km[k] === ch) km[k] = prev; });
+    km[action] = ch;
+    S.settings.keyBindings = km;
+    saveLS(LS.settings, S.settings);
+    sfx('tick');
   }
 
   function handleQuizKey(e) {
@@ -4555,10 +4814,12 @@
     const lower = key.toLowerCase();
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     const typing = tag === 'textarea' || tag === 'input' || tag === 'select';
-    // P 暂停 / 继续（暂停状态下也能按 P 或 Esc 恢复）
-    if (!typing && lower === 'p') { e.preventDefault(); togglePause(); return; }
-    // M 开关 BGM
-    if (!typing && lower === 'm') { e.preventDefault(); toggleBgmSetting(); return; }
+    const km = keyBindings();
+    const pressed = key.length === 1 ? lower : key;
+    // 暂停 / 继续（默认 P，可在快捷键设置中自定义；暂停状态下也能恢复）
+    if (!typing && pressed === km.pause) { e.preventDefault(); togglePause(); return; }
+    // 开关 BGM（默认 M，可自定义）
+    if (!typing && pressed === km.bgm) { e.preventDefault(); toggleBgmSetting(); return; }
     if (quiz.manualPaused) return;
     const it = curItem(), q = curQ(); if (!it || !q) return;
     if (tag === 'textarea') return;
@@ -4566,8 +4827,8 @@
       if (key === 'Enter' && !quiz.exam && e.target.id === 'fill-input') { e.preventDefault(); if (!it.submitted) submitCurrent(); }
       return;
     }
-    // Enter 或 5：提交当前题；已提交则进入下一题
-    if (key === 'Enter' || key === '5') {
+    // Enter 或自定义提交键（默认 5）：提交当前题；已提交则进入下一题
+    if (key === 'Enter' || pressed === km.submit) {
       if (key === 'Enter' && (tag === 'button' || tag === 'select')) return; // 让按钮自身响应
       e.preventDefault();
       if (quiz.exam) return;
@@ -4581,10 +4842,14 @@
       else nextQuestion();
       return;
     }
-    const hk = hkLetterIndex(key);
+    let hk = -1;
+    if (pressed === km.optA) hk = 0;
+    else if (pressed === km.optB) hk = 1;
+    else if (pressed === km.optC) hk = 2;
+    else if (pressed === km.optD) hk = 3;
     if (q.type === 'single' || q.type === 'multiple') {
       let idx = -1;
-      if (hk >= 0) idx = hk; // K / L / ; / ' → A / B / C / D
+      if (hk >= 0) idx = hk; // 自定义选项键（默认 K / L / ; / ' → A / B / C / D）
       else {
         const k = key.toUpperCase();
         if (k.length === 1 && k >= 'A' && k <= 'H') idx = LETTERS.indexOf(k);        // 字母键 A–H
@@ -4592,8 +4857,8 @@
       }
       if (idx >= 0 && idx < q.options.length) { e.preventDefault(); pickOption(letterOf(idx)); }
     } else if (q.type === 'judgment') {
-      if (hk === 0 || hk === 2) { e.preventDefault(); pickJudgment(true); }        // K 或 ; → 正确
-      else if (hk === 1 || hk === 3) { e.preventDefault(); pickJudgment(false); }  // L 或 ' → 错误
+      if (hk === 0 || hk === 2) { e.preventDefault(); pickJudgment(true); }        // 选项 A / C 键 → 正确
+      else if (hk === 1 || hk === 3) { e.preventDefault(); pickJudgment(false); }  // 选项 B / D 键 → 错误
       else {
         const k = lower;
         if (k === '1' || k === 't') { e.preventDefault(); pickJudgment(true); }
@@ -4637,11 +4902,12 @@
   }
   function updateFullscreenBtn() {
     const on = !!document.fullscreenElement;
-    const label = document.getElementById('fs-label'); if (label) label.textContent = on ? '退出全屏' : '全屏';
+    // 手机端全屏时用 html.is-fullscreen 在顶部留出安全区空白，避免被刘海 / 状态栏遮挡
+    document.documentElement.classList.toggle('is-fullscreen', on);
     const btn = document.getElementById('fs-btn');
-    if (btn) { btn.title = on ? '退出全屏' : '全屏'; btn.setAttribute('aria-label', on ? '退出全屏' : '全屏'); }
+    if (btn) { btn.classList.toggle('on', on); btn.title = on ? '退出全屏' : '全屏'; btn.setAttribute('aria-label', on ? '退出全屏' : '全屏'); }
     const mBtn = document.getElementById('mobile-fs-btn');
-    if (mBtn) { mBtn.title = on ? '退出全屏' : '全屏'; mBtn.setAttribute('aria-label', on ? '退出全屏' : '全屏'); }
+    if (mBtn) { mBtn.classList.toggle('on', on); mBtn.title = on ? '退出全屏' : '全屏'; mBtn.setAttribute('aria-label', on ? '退出全屏' : '全屏'); }
   }
 
   // 背景音乐：assets/bgm.mp3 循环播放，受侧边栏「BGM」开关与音量滑块控制。
@@ -4716,7 +4982,7 @@
   function boot() {
     const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const savedSettings = loadLS(LS.settings, {});
-    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false, diffFilter: [], typeFilter: [], wrongTypeFilter: [], wrongDiffFilter: [], wrongShuffleQuestions: false, syncIntervalMin: 10 }, isPlainObject(savedSettings) ? savedSettings : {});
+    S.settings = Object.assign({ theme: 'system', currentBank: null, fx: !reduceMotion, sound: true, bgm: false, sfxVol: 1, bgmVol: 0.6, sidebarW: 230, sidebarHidden: false, shuffleOptions: false, skipDone: false, randomKind: 'random', randomCount: '20', examMix: false, diffFilter: [], typeFilter: [], wrongTypeFilter: [], wrongDiffFilter: [], wrongShuffleQuestions: false, keyBindings: Object.assign({}, DEFAULT_KEYMAP), bankPracticeKind: 'random', bankPracticeCount: '20', syncIntervalMin: 10 }, isPlainObject(savedSettings) ? savedSettings : {});
     if (['light', 'dark', 'system'].indexOf(S.settings.theme) < 0) S.settings.theme = 'system';
     if (['random', 'seq'].indexOf(S.settings.randomKind) < 0) S.settings.randomKind = 'random';
     if (SYNC_INTERVALS.indexOf(Number(S.settings.syncIntervalMin)) < 0) S.settings.syncIntervalMin = 10;
@@ -4736,6 +5002,9 @@
     S.settings.skipDone = !!S.settings.skipDone;
     S.settings.shuffleOptions = !!S.settings.shuffleOptions;
     S.settings.wrongShuffleQuestions = S.settings.wrongShuffleQuestions === true;
+    S.settings.keyBindings = normKeyBindings(S.settings.keyBindings);
+    if (['random', 'seq'].indexOf(S.settings.bankPracticeKind) < 0) S.settings.bankPracticeKind = 'random';
+    if (['10', '20', '30', '50', '100', 'all'].indexOf(S.settings.bankPracticeCount) < 0) S.settings.bankPracticeCount = '20';
     if (S.settings.themeExplicit !== true && S.settings.theme !== 'system') S.settings.theme = 'system';
     S.progress = sanitizeProgressMap(loadLS(LS.progress, {})) || {};
     S.marks = sanitizeMarksMap(loadLS(LS.marks, {})) || {};
@@ -4776,7 +5045,8 @@
     setInterval(function () {
       if (S.view === 'quiz' && S.quiz) {
         const el = document.getElementById('quiz-clock');
-        if (el) el.textContent = fmtDuration(quizElapsedMs(S.quiz));
+        if (el) { el.textContent = quizClockText(S.quiz); el.classList.toggle('is-low', quizClockLow(S.quiz)); }
+        checkMockExamTimeout();
       }
     }, 1000);
     // 失焦 / 切到后台 / 离开答题页自动暂停计时，回来时自动继续
